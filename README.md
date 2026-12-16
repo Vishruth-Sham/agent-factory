@@ -1,30 +1,36 @@
 # agent-factory
 
-A software factory for Claude Code: a small team of Claude Code sessions (a lead, engineers, a
-CTO, QA, ops, debug) that work a ticket board in parallel, each in its own git worktree and tmux
+A software factory for Claude Code: teams of Claude Code sessions (any number of leads, each with
+its own engineers, plus a CTO, QA, ops and debug on demand) that work a ticket board in parallel, each in its own git worktree and tmux
 window, with guard hooks, provenance on every commit, and one human approval per merged ticket.
 
 You install it into any git repository. It adds files under `.claude/`, `agentops/` and `scripts/`
 and touches nothing in your product code. Everything is plain Python 3 standard library plus shell.
 
 ```
-          you
-           │  "resume" / "status" / approve a merge
-           ▼
-        ┌──────┐   tickets, reviews, merges        ┌──────────┐
-        │ lead │ ────────────────────────────────▶ │ eng-api  │  .worktrees/eng-api  (wt/eng-api)
-        └──┬───┘ ◀──────────── handoffs ───────────│ eng-web  │  .worktrees/eng-web  (wt/eng-web)
-           │                                       └──────────┘
+                         you  ── "resume" / "status" / approve each merge
+                          │
+          ┌───────────────┴───────────────┐
+     ┌──────────┐    SendMessage     ┌──────────┐
+     │ lead-web │ ◀────────────────▶ │ lead-api │      leads coordinate with each other
+     └────┬─────┘                    └────┬─────┘
+   tickets│▲handoffs               tickets│▲handoffs
+          ▼│                              ▼│
+   eng-login  eng-cart              eng-auth  eng-billing   one worktree + branch each
+          └──────────┬───────────────────┘
+        shared notes (agentops/bin/note): findings for everyone, never instructions
+
    on demand: cto (ADRs) · qa (questions) · debug (root causes) · ops (the harness itself)
-           │
-   agentops/tickets/*.md · handoffs/ · worklog/ · conversations/ · sessions.tsv · reports/
+   agentops/tickets/ · handoffs/ · notes.md · worklog/ · conversations/ · sessions.tsv · reports/
 ```
 
 ## What you get
 
 | Piece | What it does |
 |---|---|
-| **Roles** (`.claude/agents/`, `agentops/roles.tsv`) | Prompts and model/effort per role: `lead`, `cto`, `qa`, `engineer`, `ops`, `debug`, plus a `reviewer` subagent |
+| **Roles** (`.claude/agents/`, `agentops/roles.tsv`) | Prompts and model/effort per role: `lead`, `cto`, `qa`, `engineer`, `ops`, `debug`, plus a `reviewer` subagent. Any role can run many sessions (`lead-web`, `lead-api`) |
+| **Teams** | Each engineer reports to one lead (recorded at start, shown in its banner and the dashboard); tickets carry their lead; leads message each other to coordinate and land only their own tickets. `status --team` shows the tree |
+| **Shared notes** (`agentops/bin/note`) | Any session posts a finding; every other session sees new notes at its next turn. Information, never instructions |
 | **Session launcher** (`agentops/bin/agent`) | Starts and resumes named sessions in one tmux session, one window each; engineers get their own worktree and branch. `up` / `down` bring the whole team back or park it |
 | **Ticket tracker** (`agentops/bin/ticket`) | Jira-style tickets as markdown files: types, statuses with allowed transitions, links, comments, history, board. `done` requires the fix commit on main and its verify command passing |
 | **Handoffs** | An engineer finishes with a handoff file (commit, verify command, its counted result). A hook rejects one without a real commit and real test counts |
@@ -73,24 +79,26 @@ code (hooks, scripts, role prompts, skills) and keeps your config, roles, ticket
 
 ## Everyday use
 
-Talk to the lead in its tmux window:
+Talk to a lead in its tmux window:
 
 > "Plan the CSV export feature into tickets and start engineers on them."
 
-The lead writes tickets (`agentops/bin/ticket new …`), starts an engineer per ticket
+It writes tickets (`agentops/bin/ticket new …`), starts an engineer per ticket
 (`agentops/bin/agent start eng-export --ticket APP-004`), and each engineer works in
-`.worktrees/eng-export` on branch `wt/eng-export`. When one hands off, the lead runs
+`.worktrees/eng-export` on branch `wt/eng-export`. Engineers report to the lead that started them. When one hands off, its lead runs
 `land APP-004 --dry-run`, has the `reviewer` subagent review the diff, then runs `land APP-004`.
 That run is the one thing you approve: it merges the PR and closes the ticket.
 
 Useful commands (all under `agentops/bin/`):
 
 ```bash
-agent up --open            # morning: lead + everyone with active work, dashboard, needs-me window
+agent up --open            # morning: the leads + everyone with active work, dashboard, needs-me window
+agent start lead-api       # a second lead with its own team; leads message each other to coordinate
 agent start cto            # on-demand roles: cto, qa, debug, ops
 agent resume eng-export    # same conversation, same worktree
 agent down --checkpoint    # ask every session to note where it stopped; then `agent down`
-status --watch             # dashboard;  status --needs-me  only what waits on you
+status --watch             # dashboard;  status --needs-me  only what waits on you;  status --team  the teams
+note add "API pages from 0"  # share a finding with every session;  note list  read them
 ticket board               # the board;  ticket list --untriaged  new bugs
 report --print             # today's stand-up from files only
 who                        # agentops/who-did-what.md: provenance by ticket and session

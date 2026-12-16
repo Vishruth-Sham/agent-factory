@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Start, resume and lay out Claude Code sessions in one tmux session called `agents`.
 
-  agent start <name> [--role R] [--ticket AF-N] [--effort E] [--model M] [--prompt "…"]
+  agent start <name> [--role R] [--ticket AF-N] [--lead L] [--effort E] [--model M] [--prompt "…"]
   agent resume <name>            reopen a session by name, in its own folder, same pane if it exists
-  agent up [--open]              morning: resume lead, active tickets' sessions and any left open; --open: iTerm
+  agent up [--open]              morning: resume the leads, active tickets' sessions and any left open; --open: iTerm
   agent down [--checkpoint]      night: optional checkpoint prompt, back up transcripts, report, detach
   agent list                     sessions from the registry with their live state
   agent open                     open an iTerm window attached to the team
   agent attach [--plain]         attach; in iTerm each tmux window opens as an iTerm tab (-CC)
 
-Models and efforts come from agentops/roles.tsv. Roles marked worktree=yes in roles.tsv (engineers, ops) get their
+Any number of sessions can share a role: name them <role> or <role>-<area> (lead, lead-web,
+lead-billing, eng-api, qa-2 …). Models and efforts come from agentops/roles.tsv. Roles marked worktree=yes in roles.tsv (engineers, ops) get their
 own git worktree at .worktrees/<name> on branch wt/<name>.
 
 Layout: one tmux session `agents`, one window per session, named after it (no splits):
@@ -42,25 +43,30 @@ def tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
 
 
 def roles() -> dict:
-    out = {}
-    for line in (c.main_root() / "agentops" / "roles.tsv").read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        parts = line.split()
-        out[parts[0]] = {"model": parts[1], "effort": parts[2], "worktree": parts[3] == "yes",
-                         "window": parts[4] if len(parts) > 4 else ""}  # unused: one window each
-    return out
+    return c.roles()
 
 
 def role_for(name: str, explicit: str | None) -> str:
     if explicit:
         return explicit
-    if name in roles():
-        return name
-    if name.startswith("eng-"):
-        return "engineer"
-    c.fail(f"can't infer a role for {name}; pass --role")
+    role = c.infer_role(name, roles())
+    if not role:
+        c.fail(f"can't infer a role for {name}: name it <role> or <role>-<area> (e.g. lead-web), "
+               "or pass --role")
+    return role
+
+
+def lead_for(name: str, role: str, ticket: str | None, explicit: str | None) -> str:
+    """The lead a new session reports to. A lead reports to nobody."""
+    if role == "lead":
+        return ""
+    if explicit:
+        return explicit
+    me = c.identity()
+    if me["name"] and me["role"] == "lead":  # a lead starting its own engineer
+        return me["name"]
+    t = c.find_ticket(ticket) if ticket else None
+    return (t or {}).get("lead", "")
 
 
 def ensure_worktree(name: str) -> Path:
@@ -180,10 +186,11 @@ def new_pane(name: str, cwd: Path, command: str, window: str) -> str:
 
 
 def launch_command(name: str, role: str, cwd: Path, ticket: str, model: str, effort: str,
-                   resume_id: str | None, prompt: str | None) -> str:
+                   resume_id: str | None, prompt: str | None, lead: str = "") -> str:
     env = {
         "AGENT_NAME": name, "AGENT_ROLE": role, "AGENT_TICKET": ticket or "",
-        "AGENT_MODEL": model, "AGENT_EFFORT": effort, "AGENTOPS_MAIN": str(c.main_root()),
+        "AGENT_MODEL": model, "AGENT_EFFORT": effort, "AGENT_LEAD": lead,
+        "AGENTOPS_MAIN": str(c.main_root()),
     }
     args = [CLAUDE, "-n", name, "--agent", role, "--model", model, "--effort", effort]
     if resume_id:
@@ -206,7 +213,8 @@ def cmd_start(a) -> None:
     cwd = ensure_worktree(name) if conf["worktree"] else c.main_root()
     model = a.model or conf["model"]
     effort = a.effort or conf["effort"]
-    cmd = launch_command(name, role, cwd, a.ticket or "", model, effort, None, a.prompt)
+    lead = lead_for(name, role, a.ticket, getattr(a, "lead", None))
+    cmd = launch_command(name, role, cwd, a.ticket or "", model, effort, None, a.prompt, lead)
     if p:  # dead pane with this name: reuse it
         tmux("respawn-pane", "-k", "-t", p["id"], cmd)
         pid = p["id"]
@@ -215,7 +223,7 @@ def cmd_start(a) -> None:
         pid = new_pane(name, cwd, cmd, conf["window"])
     if a.ticket:
         tmux("set", "-p", "-t", pid, "@ticket", a.ticket)
-    print(f"started {name} ({role}, {model}·{effort}) in {cwd} — pane {pid}")
+    print(f"started {name} ({role}, {model}·{effort}{', lead ' + lead if lead else ''}) in {cwd} — pane {pid}")
 
 
 def resume_settings(role: str, row: dict, conf: dict) -> tuple[str, str]:
@@ -243,14 +251,15 @@ def cmd_resume(a) -> None:
         print(f"{a.name}: session {row['session_id'][:8]} has no saved conversation; starting fresh")
         return cmd_start(argparse.Namespace(name=a.name, role=row.get("role") or None,
                                             ticket=row.get("ticket") or None, model=None, effort=None,
-                                            prompt=None))
+                                            prompt=None, lead=row.get("lead") or None))
     cwd = Path(row.get("cwd") or c.main_root())
     if not cwd.exists():
         c.fail(f"{cwd} no longer exists; resume needs the session's original folder")
     prompt = ("You were resumed after a restart. Reread your ticket "
               "(agentops/bin/ticket show $AGENT_TICKET) and your last handoff, then continue.")
     model, effort = resume_settings(role, row, conf)
-    cmd = launch_command(a.name, role, cwd, row.get("ticket", ""), model, effort, row["session_id"], None)
+    lead = row.get("lead") or lead_for(a.name, role, row.get("ticket"), None)
+    cmd = launch_command(a.name, role, cwd, row.get("ticket", ""), model, effort, row["session_id"], None, lead)
     p = pane_for(a.name)
     if p and not p["dead"]:
         c.fail(f"{a.name} is still running in pane {p['id']}")
@@ -274,6 +283,8 @@ def active_names() -> list[str]:
     for t in c.all_tickets():
         if t.get("status") in {"in-progress", "blocked"} and t.get("assignee"):
             names.add(t["assignee"])
+        if t.get("status") in {"in-progress", "blocked", "in-review"} and t.get("lead"):
+            names.add(t["lead"])  # a lead with work in flight comes back with it
     latest = {}
     for row in c.read_registry():
         if row.get("name"):
@@ -284,12 +295,17 @@ def active_names() -> list[str]:
 
 def cmd_up(a) -> None:
     started = []
-    if not session_exists() or not pane_for("lead"):
-        if c.latest_by_name("lead"):
-            cmd_resume(argparse.Namespace(name="lead"))
-        else:
-            cmd_start(argparse.Namespace(name="lead", role="lead", ticket=None, model=None, effort=None, prompt=None))
+    # Every lead that was open or has work in flight comes back below. With no lead at all yet,
+    # start the first one, `lead`; more are started by name (agent start lead-<area>).
+    if not c.leads():
+        cmd_start(argparse.Namespace(name="lead", role="lead", ticket=None, model=None, effort=None,
+                                     prompt=None, lead=None))
         started.append("lead")
+    elif not any(pane_for(n) and not pane_for(n)["dead"] for n in c.leads()) and \
+            not any(n in active_names() for n in c.leads()):
+        newest = c.leads()[-1]
+        cmd_resume(argparse.Namespace(name=newest))
+        started.append(newest)
     ensure_dashboard()
     for name in active_names():
         p = pane_for(name)
@@ -372,6 +388,8 @@ def main() -> None:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start"); s.add_argument("name"); s.add_argument("--role")
+    s.add_argument("--lead", help="the lead this session reports to (default: the lead starting it, "
+                                  "else the ticket's lead)")
     s.add_argument("--ticket"); s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--prompt")
     s.set_defaults(f=cmd_start)
     s = sub.add_parser("resume"); s.add_argument("name"); s.set_defaults(f=cmd_resume)

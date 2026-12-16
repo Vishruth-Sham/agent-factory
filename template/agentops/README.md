@@ -8,7 +8,7 @@ Models and efforts are set only in `roles.tsv`. Role prompts are in `.claude/age
 
 | Role | Default model · effort | Does | Folder |
 |---|---|---|---|
-| `lead` | Opus · medium | Tickets, starts engineers, reviews, merges, WORKLOG | main checkout |
+| `lead`, `lead-<area>` | Opus · medium | Tickets, starts its engineers, reviews, merges its tickets, WORKLOG | main checkout |
 | `cto` | Opus · high | Architecture and ADRs, when you call it | main checkout |
 | `qa` | Opus · medium | Answers questions; may propose ADRs | main checkout |
 | `eng-<area>` | Opus · medium; Sonnet · high for very small tickets | One ticket | `.worktrees/<name>`, branch `wt/<name>` |
@@ -16,8 +16,29 @@ Models and efforts are set only in `roles.tsv`. Role prompts are in `.claude/age
 | `debug` | Opus · medium | Root cause and fix brief | main checkout |
 | `reviewer` | Opus · high (subagent of the lead, skill `integrate`) | Reviews a handoff | n/a |
 
-Add a role: a line in `roles.tsv` and a prompt in `.claude/agents/<role>.md`. A session named
-`eng-<anything>` gets the `engineer` role unless you pass `--role`.
+Add a role: a line in `roles.tsv` and a prompt in `.claude/agents/<role>.md`. Any role can have many
+sessions: a session named `<role>-<anything>` gets that role (`lead-web`, `qa-2`), and
+`eng-<anything>` gets `engineer`, unless you pass `--role`.
+
+## Teams
+
+Several leads can run at once, each with its own engineers:
+
+```
+lead-web ── eng-login, eng-cart, eng-search
+lead-api ── eng-auth, eng-billing
+```
+
+- An engineer reports to the lead that started it (`agent start … --lead` to choose); it is in the
+  registry, the dashboard's LEAD column and the engineer's banner. `status --team` shows the tree.
+- Tickets carry `lead:` (`ticket new --lead`, `ticket assign … --lead`; default: the lead running
+  the command). `ticket list --lead <name>` filters by it.
+- Each lead's per-turn "needs your attention" block covers its own team and tickets, plus anything
+  no lead owns. A lead lands only its own tickets, and real `land` runs take turns.
+- Leads talk to each other with `SendMessage`; their banners list the other leads.
+- **Shared notes** (`bin/note add "…"`, `note list`, `note unread`; stored in `notes.md`): findings
+  for everyone. Each session sees notes it hasn't read at its next turn. Information only: work
+  moves through tickets and leads.
 
 ## Start, stop, watch
 
@@ -25,13 +46,13 @@ Say "resume", "shut down", "start the cto" or "status" to Claude (skill `team`),
 
 | Command (`agentops/bin/…`) | Effect |
 |---|---|
-| `agent start <name> --ticket AF-N` | New session in its own tmux window |
+| `agent start <name> --ticket AF-N [--lead L]` | New session in its own tmux window (`lead-web` starts another lead) |
 | `agent resume <name>` | Same conversation. Model and effort come from `roles.tsv`; engineers keep the ones they were started with |
 | `agent up [--open]` | Resumes the lead, sessions with active tickets and sessions left open; `--open` opens iTerm (macOS) |
 | `agent down --checkpoint` | Asks every live session to note where it stopped |
 | `agent down` | Backs up transcripts, writes the report, detaches. Sessions keep running |
 | `agent attach` | Attach to the tmux session `agents` (iTerm: one tab per session) |
-| `status [--watch] [--needs-me]` | Dashboard. MODEL is the model of the latest reply; effort is the launch value |
+| `status [--watch] [--needs-me] [--team]` | Dashboard. MODEL is the model of the latest reply; effort is the launch value. `--team`: each lead and its engineers |
 
 ## From ticket to merge
 
@@ -45,7 +66,7 @@ Say "resume", "shut down", "start the cto" or "status" to Claude (skill `team`),
    `gh`, updates main, closes the ticket (`done` needs the tests passing on main) and refreshes the
    records. Safe to rerun.
 
-`ticket` sends no messages: `new` and `assign` only print a reminder. The lead also gets a "needs
+`ticket` sends no messages: `new` and `assign` only print a reminder. Each lead also gets a "needs
 your attention" list (untriaged, blocked, stale, waiting for review) on every turn.
 
 ## What the guards do
@@ -74,6 +95,7 @@ transcript backup on exit) and `post_tool.py` (checks handoffs, logs sent messag
 |---|---|
 | Settings: ticket prefix, main branch, remote, protected paths | `config` |
 | Tickets, handoffs, messages, per-session notes | `tickets/`, `handoffs/`, `worklog/` |
+| Shared findings for every session | `notes.md` (`bin/note`) |
 | One entry per turn (can miss or merge turns) | `conversations/<name>/<date>.md` |
 | Session registry, provenance, daily report | `sessions.tsv`, `bin/who`, `bin/report` |
 | Raw transcripts | `~/.claude/projects/`, copied to `claude-code-transcripts/` (gitignored) and `~/claude-archive/<repo>/` |

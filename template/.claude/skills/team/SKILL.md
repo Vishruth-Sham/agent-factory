@@ -14,11 +14,16 @@ agentops/bin/agent up --open
 agentops/bin/status
 ```
 Report only what `status` shows: never say a session is running unless it is listed there. If
-`up` printed an error, quote it. `up` brings back the lead, everyone with an in-progress or blocked ticket, and every session that
+`up` printed an error, quote it. `up` brings back the leads, everyone with an in-progress or blocked ticket, and every session that
 was still open when things stopped (reboot, crash). Sessions the human closed themselves stay
 closed. `--open` opens iTerm with one tab per session. If iTerm can't be opened, say:
 "run `agentops/bin/agent attach` in iTerm".
 Then show `agentops/bin/ticket board` in one line per column that isn't empty.
+
+## "Start another lead" / "a second team"
+`agentops/bin/agent start lead-<area>` (e.g. `lead-web`, `lead-billing`), then `agentops/bin/agent open`.
+Any number of leads can run; each starts and lands its own engineers' tickets, and they message each
+other to coordinate. Give it its first task in its own window. `agentops/bin/status --team` shows the teams.
 
 ## "Start <role>" (qa, cto, ops, debug, lead)
 ```
@@ -28,7 +33,7 @@ agentops/bin/agent open
 If that role ran before and the human wants to continue it ("resume qa", "the cto from yesterday"),
 use `agentops/bin/agent resume <role>` instead. If they didn't say, ask: fresh or continue?
 CTO runs on Opus: start it, but remind them to close it when the planning is done.
-Engineers are started by the lead (skill `spawn-engineer`), not here. If the human insists:
+Engineers are started by a lead (skill `spawn-engineer`), not here. If the human insists:
 `agentops/bin/agent start eng-<area> --role engineer --ticket AF-NNN`.
 
 ## "Shut down" / "good night" / "stop for the day"
@@ -41,7 +46,8 @@ If the human wants them **ended** (e.g. before a reboot): confirm first, then
 `tmux kill-session -t agents`. `resume` brings them all back with their conversations.
 
 ## "Status" / "who's doing what"
-`agentops/bin/status` and `agentops/bin/ticket board`. Summarise; don't paste the whole table.
+`agentops/bin/status`, `agentops/bin/status --team` and `agentops/bin/ticket board`. Summarise;
+don't paste the whole table.
 
 ## "Open it" / "I can't see it"
 `agentops/bin/agent open`. If it says it is already open: "it's in another iTerm window (⌘` to cycle)".

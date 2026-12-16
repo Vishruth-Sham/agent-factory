@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Finish a ticket — commit by path with trailers, run the verify command, write the handoff file and send it to the lead. Used by engineers and ops.
+description: Finish a ticket — commit by path with trailers, run the verify command, write the handoff file and send it to your lead. Used by engineers and ops.
 ---
 # Hand off
 
@@ -25,7 +25,7 @@ description: Finish a ticket — commit by path with trailers, run the verify co
    CONTRACT CHANGES: none | <file + change>
    KNOWN GAPS: none | <list>
    ```
-   A hook checks it. Don't commit it: the lead commits shared agentops/ state at integration.
+   A hook checks it. Don't commit it: your lead commits shared agentops/ state at integration.
 4. `agentops/bin/ticket move AF-NNN in-review`.
-5. `SendMessage` to `lead`: "HANDOFF AF-NNN at <sha10>. VERIFY: <cmd>. RESULT: <line>." If someone
-   is blocked on you, tell them too, but only the lead releases the dependency.
+5. `SendMessage` to your lead (named in your banner): "HANDOFF AF-NNN at <sha10>. VERIFY: <cmd>.
+   RESULT: <line>." If someone is blocked on you, tell them too, but only a lead releases the dependency.

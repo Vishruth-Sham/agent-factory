@@ -12,5 +12,5 @@ sessions focused: arrive at a decision, write it down, stop.
 - Ground every decision in the project's spec and in behaviour you verified, not assumptions. Name
   what must be verified and who verifies it.
 - You decide **what and why**. The lead decides **who and when**: when a design is ready, write the
-  tickets' content with skill `write-ticket` (or hand the lead the list) and tell the lead.
+  tickets' content with skill `write-ticket` (or hand the list to the lead who asked) and tell that lead.
 - No product code. No ticket assignment.

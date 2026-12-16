@@ -2,13 +2,14 @@
 """Jira-style ticket tracker. Tickets are files in the main checkout's agentops/tickets/.
 
   ticket new --type task|bug|chore|spike|epic --title "…" [--epic AF-1] [--component c]
-             [--priority p] [--assignee name] [--links "blocked-by AF-3"] [--body "…" | --body-file f]
+             [--priority p] [--assignee name] [--lead L] [--links "blocked-by AF-3"]
+             [--body "…" | --body-file f]
   ticket move <key> <status> [--sha <sha> --verify "<cmd>"] [--reason "…"]
-  ticket assign <key> <name>
+  ticket assign <key> <name> [--lead L]
   ticket comment <key> "text" | ticket comment <key> --file f   (f may be - for stdin)
   ticket link <key> <blocks|blocked-by|relates|caused-by|parent> <other-key>
   ticket show <key> | history <key>
-  ticket list [--status s] [--assignee a] [--epic e] [--type t] [--untriaged]
+  ticket list [--status s] [--assignee a] [--lead l] [--epic e] [--type t] [--untriaged]
   ticket board [--write]
 
 Every change appends a dated line to the ticket's ## History. Nothing else should edit tickets.
@@ -107,15 +108,27 @@ def cmd_new(a) -> None:
         t = {
             "key": key, "type": a.type, "title": a.title, "epic": a.epic or "",
             "component": a.component or "", "status": status, "priority": a.priority,
-            "reporter": reporter(), "assignee": a.assignee or "", "links": a.links or "",
+            "reporter": reporter(), "assignee": a.assignee or "", "lead": lead_for_new(a.lead),
+            "links": a.links or "",
             "created": ts, "updated": ts, "fixed_in": "", "verify": a.verify or "",
             "_path": str(c.tickets_dir() / f"{key}-{slug(a.title)}.md"), "_body": body,
         }
         Path(t["_path"]).write_text(c.render_ticket(t))
     print(key)
     if a.type == "bug" and not a.assignee:
-        print(f"{key} is untriaged. Tell the lead: SendMessage to lead "
-              f"\"NEW BUG {key}: {a.title}\". The lead's next turn lists it either way.")
+        lead = t["lead"] or "your lead"
+        print(f"{key} is untriaged. Tell {lead}: SendMessage to {lead} "
+              f"\"NEW BUG {key}: {a.title}\". Its next turn lists it either way.")
+
+
+def lead_for_new(explicit: str | None) -> str:
+    """A new ticket's lead: --lead, else the lead creating it, else the creator's own lead."""
+    if explicit is not None:
+        return explicit
+    me = c.identity()
+    if not me["name"]:
+        return ""
+    return me["name"] if me["role"] == "lead" else c.lead_of(me["name"], me["ticket"])
 
 
 def reporter() -> str:
@@ -203,6 +216,11 @@ def cmd_assign(a) -> None:
     old = t.get("assignee") or "nobody"
     t["assignee"] = a.name
     moved = ""
+    me = c.identity()
+    lead = a.lead or (me["name"] if me["role"] == "lead" else "")
+    if lead and lead != t.get("lead"):
+        moved += f"; lead {t.get('lead') or 'none'} → {lead}"
+        t["lead"] = lead
     if t.get("status") == "backlog":
         t["status"] = "todo"
         moved = "; status backlog → todo"
@@ -263,6 +281,8 @@ def filtered(a) -> list[dict]:
             continue
         if a.assignee and t.get("assignee") != a.assignee:
             continue
+        if a.lead is not None and t.get("lead", "") != a.lead:
+            continue
         if a.epic and t.get("epic") != a.epic:
             continue
         if a.type and t.get("type") != a.type:
@@ -289,7 +309,7 @@ def cmd_list(a) -> None:
         return
     for t in rows:
         print(f"{t['key']:8} {t.get('type',''):6} {t.get('status',''):12} {t.get('priority',''):8} "
-              f"{(t.get('assignee') or '—'):14} {age(t):>4}  {t.get('title','')}")
+              f"{(t.get('assignee') or '—'):14} {(t.get('lead') or '—'):12} {age(t):>4}  {t.get('title','')}")
 
 
 def board_text() -> str:
@@ -300,7 +320,8 @@ def board_text() -> str:
         items = [t for t in tickets if t.get("status") == col]
         lines.append(f"## {col} ({len(items)})")
         for t in items:
-            lines.append(f"- {t['key']} · {t.get('title','')} · {t.get('assignee') or 'unassigned'} · {age(t)}")
+            lead = f" · lead {t['lead']}" if t.get("lead") else ""
+            lines.append(f"- {t['key']} · {t.get('title','')} · {t.get('assignee') or 'unassigned'}{lead} · {age(t)}")
         lines.append("")
     wont = [t for t in tickets if t.get("status") == "wontfix"]
     if wont:
@@ -326,13 +347,16 @@ def main() -> None:
     n.add_argument("--epic"); n.add_argument("--component")
     n.add_argument("--priority", default="medium", choices=["blocker", "high", "medium", "low"])
     n.add_argument("--assignee"); n.add_argument("--links"); n.add_argument("--body")
+    n.add_argument("--lead", help="the lead who owns it (default: you if you are a lead, else your lead)")
     n.add_argument("--body-file", help="read the description from this file, or - for stdin")
     n.add_argument("--verify")
     n.set_defaults(f=cmd_new)
     m = sub.add_parser("move"); m.add_argument("key"); m.add_argument("status")
     m.add_argument("--sha"); m.add_argument("--verify"); m.add_argument("--reason")
     m.set_defaults(f=cmd_move)
-    s = sub.add_parser("assign"); s.add_argument("key"); s.add_argument("name"); s.set_defaults(f=cmd_assign)
+    s = sub.add_parser("assign"); s.add_argument("key"); s.add_argument("name")
+    s.add_argument("--lead", help="hand the ticket to this lead (default: you, if you are a lead)")
+    s.set_defaults(f=cmd_assign)
     s = sub.add_parser("comment"); s.add_argument("key"); s.add_argument("text", nargs="?")
     s.add_argument("--file", help="read the comment from this file, or - for stdin"); s.set_defaults(f=cmd_comment)
     s = sub.add_parser("link"); s.add_argument("key")
@@ -341,7 +365,7 @@ def main() -> None:
     s = sub.add_parser("show"); s.add_argument("key"); s.set_defaults(f=cmd_show)
     s = sub.add_parser("history"); s.add_argument("key"); s.set_defaults(f=cmd_history)
     s = sub.add_parser("list")
-    for flag in ("--status", "--assignee", "--epic", "--type"):
+    for flag in ("--status", "--assignee", "--epic", "--type", "--lead"):
         s.add_argument(flag)
     s.add_argument("--untriaged", action="store_true"); s.set_defaults(f=cmd_list)
     s = sub.add_parser("board"); s.add_argument("--write", action="store_true"); s.set_defaults(f=cmd_board)

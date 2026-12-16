@@ -124,11 +124,78 @@ def identity() -> dict:
         "ticket": os.environ.get("AGENT_TICKET", ""),
         "model": os.environ.get("AGENT_MODEL", ""),
         "effort": os.environ.get("AGENT_EFFORT", ""),
+        "lead": os.environ.get("AGENT_LEAD", ""),
     }
 
 
 def is_registered() -> bool:
     return bool(os.environ.get("AGENT_NAME"))
+
+
+# --------------------------------------------------------------------------- roles and leads
+
+def roles() -> dict:
+    """agentops/roles.tsv: role -> {model, effort, worktree, window}."""
+    out = {}
+    path = main_root() / "agentops" / "roles.tsv"
+    if not path.exists():
+        return out
+    for line in path.read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        out[parts[0]] = {"model": parts[1], "effort": parts[2], "worktree": parts[3] == "yes",
+                         "window": parts[4] if len(parts) > 4 else ""}  # unused: one window each
+    return out
+
+
+def infer_role(name: str, known: dict | None = None) -> str:
+    """The role a session name implies: `lead`, `lead-web` and `lead2` are leads, `eng-api` an engineer.
+
+    Any number of sessions can share a role: the name is `<role>` or `<role>-<anything>`.
+    """
+    # Decision: roles are many-per-name by naming convention, not by a per-role list. Rejected:
+    # one session per role (a single `lead`), which made two leads on two features impossible.
+    known = roles() if known is None else known
+    if name in known:
+        return name
+    if name.startswith("eng-") and "engineer" in known:
+        return "engineer"
+    for role in sorted(known, key=len, reverse=True):
+        if re.fullmatch(rf"{re.escape(role)}(-[\w.-]+|\d+)", name):
+            return role
+    return ""
+
+
+def role_of(name: str) -> str:
+    """A running or past session's role: its registry row, else what its name implies."""
+    row = latest_by_name(name)
+    return (row or {}).get("role") or infer_role(name)
+
+
+def is_lead(name: str) -> bool:
+    return bool(name) and role_of(name) == "lead"
+
+
+def lead_of(name: str, ticket_key: str = "") -> str:
+    """Who a session reports to: the lead it was started under, else its ticket's lead, else ``."""
+    if name == identity()["name"] and identity()["lead"]:
+        return identity()["lead"]
+    row = latest_by_name(name) or {}
+    if row.get("lead"):
+        return row["lead"]
+    t = find_ticket(ticket_key or row.get("ticket", "")) if (ticket_key or row.get("ticket")) else None
+    return (t or {}).get("lead", "")
+
+
+def leads() -> list[str]:
+    """Every lead session that has ever run, oldest first."""
+    seen = []
+    for row in read_registry():
+        if row.get("role") == "lead" and row.get("name") and row["name"] not in seen:
+            seen.append(row["name"])
+    return seen
 
 
 # --------------------------------------------------------------------------- locking
@@ -168,7 +235,7 @@ class Lock:
 
 REGISTRY_FIELDS = [
     "started_at", "ended_at", "name", "role", "session_id", "source", "ticket",
-    "model", "effort", "cwd", "branch", "transcript_path", "parent",
+    "model", "effort", "cwd", "branch", "transcript_path", "parent", "lead",
 ]
 
 
@@ -325,7 +392,7 @@ def owns(name: str, rel_path: str) -> bool:
 
 TICKET_FIELDS = [
     "key", "type", "title", "epic", "component", "status", "priority", "reporter", "assignee",
-    "links", "created", "updated", "fixed_in", "verify",
+    "lead", "links", "created", "updated", "fixed_in", "verify",
 ]
 STATUSES = ["backlog", "todo", "in-progress", "blocked", "in-review", "done", "wontfix"]
 
@@ -432,3 +499,44 @@ def session_end(row: dict, registry: list[dict] | None = None) -> str:
     if later:
         return "resumed later"
     return "running" if pid_alive(read_state(row.get("session_id", "")).get("pid")) else "crashed"
+
+
+# --------------------------------------------------------------------------- shared notes
+
+ENTRY = re.compile(r"^- (\S+) · (\S+)(?: · \[([^\]]+)\])? · (.*)$")
+
+
+def notes_path() -> Path:
+    return agentops_dir() / "notes.md"
+
+
+def read_notes() -> list[dict]:
+    path = notes_path()
+    if not path.exists():
+        return []
+    out: list[dict] = []
+    for line in path.read_text().splitlines():
+        m = ENTRY.match(line)
+        if m:
+            out.append({"at": m.group(1), "who": m.group(2), "ticket": m.group(3) or "", "text": m.group(4)})
+        elif line.startswith("  ") and out:  # a note's later lines are indented
+            out[-1]["text"] += "\n" + line[2:]
+    return out
+
+
+def render_note(n: dict) -> str:
+    ticket = f" [{n['ticket']}]" if n["ticket"] else ""
+    return f"{n['at'][5:16].replace('T', ' ')} {n['who']}{ticket}: " + n["text"].replace("\n", "\n    ")
+
+
+def unread_notes(name: str, session_id: str, limit: int = 10) -> list[str]:
+    """Notes by others since this session last looked; marks them read. Used by the prompt hook."""
+    state = read_state(session_id) if session_id else {}
+    seen = state.get("notes_seen", "")
+    rows = [n for n in read_notes() if n["at"] > seen and n["who"] != name]
+    if session_id and rows:
+        write_state(session_id, notes_seen=rows[-1]["at"])
+    lines = [render_note(n) for n in rows[-limit:]]
+    if len(rows) > limit:
+        lines.insert(0, f"({len(rows) - limit} older unread notes: agentops/bin/note list)")
+    return lines

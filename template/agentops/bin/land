@@ -11,6 +11,8 @@ Safe to rerun. Needs the GitHub CLI (`gh`), signed in, for the pull request.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import re
 import shlex
 import subprocess
@@ -76,7 +78,7 @@ def check_ownership(sh, owner: str, commit: str, owns, is_protected=lambda f: Fa
     if protected:
         raise Stop(f"the commit changes protected paths (agentops/config): {', '.join(protected)}")
     foreign = [f for f in files
-               if not owns(owner, f) or (f.startswith(HARNESS) and owner not in ("ops", "lead"))]
+               if not owns(owner, f) or (f.startswith(HARNESS) and c.role_of(owner) not in ("ops", "lead"))]
     if foreign:
         raise Stop(f"{owner} does not own: {', '.join(foreign)}")
 
@@ -147,6 +149,23 @@ def land(ticket: dict, handoff_text: str, sh, owns, trailers: str, dry_run: bool
     return f"Merged {title} ({sha[:10]}), by {owner}. {result}"
 
 
+@contextlib.contextmanager
+def landing(dry_run: bool):
+    """One real land at a time in this checkout: several leads share main and its records."""
+    # Decision: an OS file lock, held for the whole run and freed if the process dies. Rejected:
+    # agentops_common.Lock, which goes stale after 30 s, far shorter than a test run.
+    if dry_run:
+        yield
+        return
+    with open(c.state_dir() / "land.lock", "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("land: another lead is landing a ticket; waiting for it to finish …", file=sys.stderr)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def trailers_for(key: str) -> str:
     name = c.identity()["name"] or "human"
     row = c.latest_by_name(name) or {}
@@ -163,12 +182,17 @@ def main() -> int:
     ticket = c.find_ticket(a.key)
     if not ticket:
         c.fail(f"no ticket {a.key}")
+    me = c.identity()
+    if me["role"] == "lead" and ticket.get("lead") not in ("", me["name"]):
+        c.fail(f"{ticket['key']} is led by {ticket['lead']}: they review and land it. "
+               "Message them if it blocks you.")
     path = c.agentops_dir() / "handoffs" / ticket.get("assignee", "") / f"{ticket['key']}.md"
     if not path.exists():
         c.fail(f"no handoff at {path}")
     try:
-        print(land(ticket, path.read_text(), shell, c.owns, trailers_for(ticket["key"]), a.dry_run,
-                   c.is_protected))
+        with landing(a.dry_run):
+            print(land(ticket, path.read_text(), shell, c.owns, trailers_for(ticket["key"]), a.dry_run,
+                       c.is_protected))
     except Stop as stop:
         print(f"land: {stop}", file=sys.stderr)
         return 1

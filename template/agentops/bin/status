@@ -3,7 +3,8 @@
 
   status            one snapshot
   status --watch    refresh every 3 s (the dashboard pane runs this)
-  status --brief    only problems: needs you, dead, stale, blocked, untriaged (used by the lead's hook)
+  status --brief [--lead L]  only problems: needs you, dead, stale, blocked, untriaged (a lead's hook)
+  status --team     each lead and the engineers under it
 
 Reads agentops/state/*.json (written by hooks), agentops/sessions.tsv and the tickets. No tokens.
 """
@@ -175,7 +176,8 @@ def snapshot(include_ended: bool = False) -> str:
         if t.get("status") in {"in-progress", "blocked", "in-review"} and t.get("assignee"):
             by_assignee.setdefault(t["assignee"], t)
     lines = [f"agents · {dt.datetime.now().strftime('%a %d %b %H:%M:%S')}", ""]
-    header = f"{'SESSION':13} {'ROLE':11} {'MODEL':13} {'TICKET':16} {'STATE':20} {'SINCE':>5}  {'YOU':9}  LAST ACTION"
+    header = (f"{'SESSION':13} {'ROLE':11} {'LEAD':10} {'MODEL':13} {'TICKET':16} {'STATE':20} {'SINCE':>5}  "
+              f"{'YOU':9}  LAST ACTION")
     lines.append(header)
     shown = 0
     limit, color = away_minutes(), sys.stdout.isatty()  # no colour codes when piped
@@ -195,7 +197,7 @@ def snapshot(include_ended: bool = False) -> str:
         you = you_column(state, s["since_min"], limit, color)
         current = live_model(s.get("transcript_path") or "") or s.get("model", "")
         model = f"{current}·{s.get('effort','')}".strip("·")
-        lines.append(f"{name[:13]:13} {s.get('role','')[:11]:11} {model[:13]:13} {ticket[:16]:16} "
+        lines.append(f"{name[:13]:13} {s.get('role','')[:11]:11} {(s.get('lead') or '')[:10]:10} {model[:13]:13} {ticket[:16]:16} "
                      f"{state[:20]:20} {fmt_age(s['since_min']):>5}  {you}  {s.get('last_action','')[:60]}{flag}")
         shown += 1
     if not shown:
@@ -215,6 +217,27 @@ def snapshot(include_ended: bool = False) -> str:
     return "\n".join(lines)
 
 
+def teams(rows: list[dict]) -> str:
+    """Each lead with the sessions that report to it; then sessions with no lead."""
+    latest = {}
+    for r in rows:
+        if r.get("name"):
+            latest[r["name"]] = r
+    by_lead: dict[str, list[dict]] = {}
+    for r in latest.values():
+        if r.get("role") != "lead":
+            by_lead.setdefault(r.get("lead") or "", []).append(r)
+    lines = []
+    for lead in [n for n, r in latest.items() if r.get("role") == "lead"]:
+        lines.append(f"{lead}  [{latest[lead]['state']}]")
+        for r in sorted(by_lead.pop(lead, []), key=lambda r: r["name"]):
+            lines.append(f"  └ {r['name']:16} {r.get('ticket') or '':10} {r['state']}")
+    for lead, members in by_lead.items():  # a lead that never ran here, or no lead at all
+        lines.append(f"{lead or '(no lead)'}")
+        lines += [f"  └ {r['name']:16} {r.get('ticket') or '':10} {r['state']}" for r in members]
+    return "\n".join(lines) or "(no sessions)"
+
+
 def needs_me(rows: list[dict]) -> str:
     """Only the sessions waiting on the human: name, how long, and what they asked."""
     waiting = sorted((r for r in rows if r["state"] == "waiting for you"),
@@ -225,18 +248,29 @@ def needs_me(rows: list[dict]) -> str:
     return "\n".join(lines if waiting else lines + ["nobody is waiting on you"])
 
 
-def brief() -> str:
-    """Problems only: injected into the lead's turns by a hook. Empty when all is well."""
+def mine(owner: str, lead: str | None) -> bool:
+    """With several leads, each sees its own team's problems plus anything nobody leads."""
+    return lead is None or owner in ("", lead)
+
+
+def brief(lead: str | None = None) -> str:
+    """Problems only: injected into a lead's turns by a hook. Empty when all is well."""
     out = []
+    tickets = c.all_tickets()
+    lead_of_ticket = {t["key"]: t.get("lead", "") for t in tickets}
     for s in sessions():
         name = s.get("name") or s["session_id"][:8]
+        if s.get("role") == "lead" or not mine(s.get("lead") or lead_of_ticket.get(s.get("ticket", ""), ""), lead):
+            continue
         if s["state"].startswith("dead"):
             out.append(f"{name}: crashed (no SessionEnd). Resume: agentops/bin/agent resume {name}")
         elif s["state"].startswith("stale"):
             out.append(f"{name}: {s['state']} on {s.get('ticket') or 'no ticket'}")
         elif s["state"] == "waiting for you":
             out.append(f"{name}: waiting for the human")
-    for t in c.all_tickets():
+    for t in tickets:
+        if not mine(t.get("lead", ""), lead):
+            continue
         if t.get("type") == "bug" and t.get("status") == "backlog":
             out.append(f"untriaged: {t['key']} {t.get('title','')}")
         elif t.get("status") in {"in-progress", "blocked"}:
@@ -244,8 +278,10 @@ def brief() -> str:
             if m is not None and m >= STUCK_HOURS * 60:
                 out.append(f"stuck: {t['key']} {t['status']} for {m // 60}h ({t.get('assignee') or 'unassigned'})")
             if t.get("status") == "blocked":
-                out.append(f"blocked: {t['key']} ({t.get('assignee')}) on "
-                           f"{', '.join(o for k, o in c.ticket_links(t) if k == 'blocked-by') or '?'}")
+                on = [o + (f" (led by {lead_of_ticket[o]}: coordinate with them)"
+                           if lead and lead_of_ticket.get(o) not in ("", lead, None) else "")
+                      for k, o in c.ticket_links(t) if k == "blocked-by"]
+                out.append(f"blocked: {t['key']} ({t.get('assignee')}) on {', '.join(on) or '?'}")
         elif t.get("status") == "in-review":
             out.append(f"review waiting: {t['key']} from {t.get('assignee')}")
     return "\n".join(out)
@@ -255,12 +291,17 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="status")
     p.add_argument("--watch", action="store_true")
     p.add_argument("--brief", action="store_true")
+    p.add_argument("--lead", help="with --brief: only this lead's team, plus what no lead owns")
+    p.add_argument("--team", action="store_true", help="the teams: each lead and the sessions under it")
     p.add_argument("--all", action="store_true", help="include ended sessions")
     p.add_argument("--needs-me", action="store_true", help="only the sessions waiting on you")
     a = p.parse_args()
     view = (lambda: needs_me(sessions())) if a.needs_me else (lambda: snapshot(a.all))
     if a.brief:
-        print(brief())
+        print(brief(a.lead))
+        return
+    if a.team:
+        print(teams(sessions()))
         return
     if not a.watch:
         print(view())
