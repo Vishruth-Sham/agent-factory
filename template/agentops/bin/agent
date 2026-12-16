@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Start, resume and lay out Claude Code sessions in one tmux session called `agents`.
+"""Start, resume and lay out Claude Code and Codex sessions in one tmux session called `agents`.
 
-  agent start <name> [--role R] [--ticket AF-N] [--lead L] [--effort E] [--model M] [--prompt "…"]
+  agent start <name> [--role R] [--ticket AF-N] [--lead L] [--effort E] [--model M]
+                     [--runtime claude|codex] [--prompt "…"]
   agent resume <name>            reopen a session by name, in its own folder, same pane if it exists
   agent up [--open]              morning: resume the leads, active tickets' sessions and any left open; --open: iTerm
   agent down [--checkpoint]      night: optional checkpoint prompt, back up transcripts, report, detach
@@ -10,7 +11,8 @@
   agent attach [--plain]         attach; in iTerm each tmux window opens as an iTerm tab (-CC)
 
 Any number of sessions can share a role: name them <role> or <role>-<area> (lead, lead-web,
-lead-billing, eng-api, qa-2 …). Models and efforts come from agentops/roles.tsv. Roles marked worktree=yes in roles.tsv (engineers, ops) get their
+lead-billing, eng-api, qa-2 …). Models, efforts and runtimes come from agentops/roles.tsv; --runtime
+runs one session on the other one (a Codex engineer in a Claude team, or the other way round). Roles marked worktree=yes in roles.tsv (engineers, ops) get their
 own git worktree at .worktrees/<name> on branch wt/<name>.
 
 Layout: one tmux session `agents`, one window per session, named after it (no splits):
@@ -23,6 +25,7 @@ Switch windows with Ctrl-b <number>, or click the names in the status bar (mouse
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import shutil
@@ -35,6 +38,8 @@ import agentops_common as c  # noqa: E402
 
 TMUX = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
 CLAUDE = shutil.which("claude") or "claude"
+CODEX = shutil.which("codex") or "codex"
+CLAUDE_MODELS = ("opus", "sonnet", "haiku")
 SESSION = os.environ.get("AGENTOPS_TMUX_SESSION", "agents")
 
 
@@ -173,9 +178,9 @@ def pin_name(pane_id: str, name: str) -> None:
     tmux("select-pane", "-t", pane_id, "-T", name)
 
 
-def new_pane(name: str, cwd: Path, command: str, window: str) -> str:
+def new_pane(name: str, cwd: Path, command: str) -> str:
     """Create a new window, named after the session, running `command`; returns its pane id.
-    One window per session (each is its own iTerm tab); `window` from roles.tsv is ignored."""
+    One window per session (each is its own iTerm tab)."""
     ensure_session()
     proc = tmux("new-window", "-d", "-t", SESSION, "-n", name, "-c", str(cwd),
                 "-P", "-F", "#{pane_id}", command)
@@ -186,12 +191,14 @@ def new_pane(name: str, cwd: Path, command: str, window: str) -> str:
 
 
 def launch_command(name: str, role: str, cwd: Path, ticket: str, model: str, effort: str,
-                   resume_id: str | None, prompt: str | None, lead: str = "") -> str:
+                   resume_id: str | None, prompt: str | None, lead: str = "", runtime: str = "claude") -> str:
     env = {
         "AGENT_NAME": name, "AGENT_ROLE": role, "AGENT_TICKET": ticket or "",
         "AGENT_MODEL": model, "AGENT_EFFORT": effort, "AGENT_LEAD": lead,
-        "AGENTOPS_MAIN": str(c.main_root()),
+        "AGENT_RUNTIME": runtime, "AGENTOPS_MAIN": str(c.main_root()),
     }
+    if runtime == "codex":
+        return codex_launch(name, role, cwd, env, model, effort, resume_id, prompt)
     args = [CLAUDE, "-n", name, "--agent", role, "--model", model, "--effort", effort]
     if resume_id:
         args += ["-r", resume_id]
@@ -199,6 +206,117 @@ def launch_command(name: str, role: str, cwd: Path, ticket: str, model: str, eff
         args.append(prompt)
     env_part = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
     return f"cd {shlex.quote(str(cwd))} && exec env {env_part} {' '.join(shlex.quote(x) for x in args)}"
+
+
+# --------------------------------------------------------------------------- Codex
+
+def codex_model(model: str) -> str:
+    """The model a Codex session runs: roles.tsv's, unless that names a Claude model; then
+    codex_model from agentops/config; "" leaves it to Codex's own default. "codex" is what the
+    registry records for a session on Codex's default."""
+    if model and model != "codex" and model not in CLAUDE_MODELS and not model.startswith("claude"):
+        return model
+    return c.config().get("codex_model", "").strip()
+
+
+def role_prompt(role: str) -> str:
+    """The body of .claude/agents/<role>.md, without its front matter."""
+    path = c.main_root() / ".claude" / "agents" / f"{role}.md"
+    try:
+        text = path.read_text()
+    except OSError:
+        return ""
+    if text.startswith("---\n"):
+        text = text.split("\n---\n", 1)[-1]
+    return text.strip()
+
+
+def codex_instructions(role: str) -> str:
+    """What a Codex session gets as developer instructions: Codex reads AGENTS.md, not CLAUDE.md or
+    .claude/agents, so the launcher hands it the factory's rules, its role and the Codex mapping."""
+    # Decision: read them at every launch, so an edit to the rules or a role reaches the next
+    # start or resume. Rejected: copying the rules into AGENTS.md at install, which went stale as
+    # soon as the project section was filled in.
+    root = c.main_root()
+    parts = []
+    for path in (root / "agentops" / "codex.md", root / "CLAUDE.agent-factory.md"):
+        try:
+            parts.append(path.read_text().strip())
+        except OSError:
+            pass
+    body = role_prompt(role)
+    if body:
+        parts.append(f"# Your role: {role}\n\n{body}")
+    return "\n\n".join(parts)
+
+
+def codex_args(cwd: Path, model: str, effort: str, role: str, resume: bool = False) -> list[str]:
+    conf = c.config()
+    root = c.main_root()
+    args = ["-C", str(cwd)]
+    model = codex_model(model)
+    if model:
+        args += ["-m", model]
+    if effort:
+        args += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
+    sandbox = conf.get("codex_sandbox", "workspace-write") or "workspace-write"
+    args += ["-s", sandbox, "-a", conf.get("codex_approval", "on-request") or "on-request"]
+    if sandbox == "workspace-write":
+        net = (conf.get("codex_network", "yes") or "yes").lower() in ("yes", "true", "on", "1")
+        args += ["-c", f"sandbox_workspace_write.network_access={'true' if net else 'false'}"]
+        if Path(cwd).resolve() != root.resolve() and not resume:
+            # Tickets, handoffs, notes and state live in the main checkout. A resumed thread keeps the
+            # folders it started with, and `codex resume` refuses --add-dir ("Cannot confirm --add-dir").
+            args += ["--add-dir", str(root)]
+    if (conf.get("codex_hook_trust", "bypass") or "bypass") == "bypass":
+        args.append("--dangerously-bypass-hook-trust")
+    text = codex_instructions(role)
+    if text:
+        # A TOML basic string: JSON's escapes are TOML's, as long as non-ASCII stays as it is.
+        args += ["-c", "developer_instructions=" + json.dumps(text, ensure_ascii=False)]
+    return args
+
+
+def codex_launch(name: str, role: str, cwd: Path, env: dict, model: str, effort: str,
+                 resume_id: str | None, prompt: str | None) -> str:
+    """A launch script under agentops/state (the instructions are too long for a tmux command line);
+    the pane runs it."""
+    args = [CODEX, *(["resume", resume_id] if resume_id else []),
+            *codex_args(cwd, model, effort, role, resume=bool(resume_id))]
+    if prompt:
+        args.append(prompt)
+    script = c.state_dir() / f"launch-{name}.sh"
+    lines = ["#!/bin/sh", f"# written by agentops/bin/agent for {name} ({role}, codex)",
+             f"cd {shlex.quote(str(cwd))} || exit 1"]
+    lines += [f"export {k}={shlex.quote(v)}" for k, v in env.items()]
+    lines.append("exec " + " ".join(shlex.quote(x) for x in args))
+    script.write_text("\n".join(lines) + "\n")
+    script.chmod(0o700)
+    return f"exec sh {shlex.quote(str(script))}"
+
+
+def codex_preflight() -> None:
+    """Say what would leave a Codex session without its guards, before it starts."""
+    if not shutil.which("codex"):
+        c.fail("codex is not on PATH: install the Codex CLI (npm i -g @openai/codex) or use --runtime claude")
+    root = c.main_root()
+    if not (root / ".codex" / "hooks.json").exists():
+        print("warning: .codex/hooks.json is missing: rerun install.py, or this Codex session runs "
+              "without guards, banner, notes or messages", file=sys.stderr)
+    if c.codex_trusts(root) is False:
+        print(f"note: Codex will ask whether to trust {root}. Say yes: Codex loads this project's "
+              ".codex/ hooks and rules (the guards and approval gates) only in a trusted project.",
+              file=sys.stderr)
+
+
+def runtime_for(explicit: str | None, conf: dict, row: dict | None = None) -> str:
+    if explicit:
+        if explicit not in c.RUNTIMES:
+            c.fail(f"--runtime must be one of {', '.join(c.RUNTIMES)}")
+        return explicit
+    if row and row.get("runtime"):
+        return c.runtime_name(row["runtime"])
+    return conf.get("runtime", "claude")
 
 
 def cmd_start(a) -> None:
@@ -213,17 +331,22 @@ def cmd_start(a) -> None:
     cwd = ensure_worktree(name) if conf["worktree"] else c.main_root()
     model = a.model or conf["model"]
     effort = a.effort or conf["effort"]
+    runtime = runtime_for(getattr(a, "runtime", None), conf)
+    if runtime == "codex":
+        codex_preflight()
+        model = codex_model(model) or "codex"  # what the banner and dashboard show
     lead = lead_for(name, role, a.ticket, getattr(a, "lead", None))
-    cmd = launch_command(name, role, cwd, a.ticket or "", model, effort, None, a.prompt, lead)
+    cmd = launch_command(name, role, cwd, a.ticket or "", model, effort, None, a.prompt, lead, runtime)
     if p:  # dead pane with this name: reuse it
         tmux("respawn-pane", "-k", "-t", p["id"], cmd)
         pid = p["id"]
         pin_name(pid, name)
     else:
-        pid = new_pane(name, cwd, cmd, conf["window"])
+        pid = new_pane(name, cwd, cmd)
     if a.ticket:
         tmux("set", "-p", "-t", pid, "@ticket", a.ticket)
-    print(f"started {name} ({role}, {model}·{effort}{', lead ' + lead if lead else ''}) in {cwd} — pane {pid}")
+    on = " on codex" if runtime == "codex" else ""
+    print(f"started {name} ({role}, {model}·{effort}{on}{', lead ' + lead if lead else ''}) in {cwd} — pane {pid}")
 
 
 def resume_settings(role: str, row: dict, conf: dict) -> tuple[str, str]:
@@ -243,7 +366,8 @@ def cmd_resume(a) -> None:
         c.fail(f"no session named {a.name} in agentops/sessions.tsv")
     role = row.get("role") or role_for(a.name, None)
     conf = roles().get(role, {"model": row.get("model") or "sonnet", "effort": row.get("effort") or "medium",
-                              "window": "engineers"})
+                              "runtime": "claude"})
+    runtime = runtime_for(None, conf, row)
     transcript = row.get("transcript_path") or ""
     if transcript and not Path(transcript).exists():
         # Claude Code writes a transcript only after the first message: a session that was opened
@@ -251,15 +375,20 @@ def cmd_resume(a) -> None:
         print(f"{a.name}: session {row['session_id'][:8]} has no saved conversation; starting fresh")
         return cmd_start(argparse.Namespace(name=a.name, role=row.get("role") or None,
                                             ticket=row.get("ticket") or None, model=None, effort=None,
-                                            prompt=None, lead=row.get("lead") or None))
+                                            prompt=None, lead=row.get("lead") or None, runtime=runtime))
     cwd = Path(row.get("cwd") or c.main_root())
     if not cwd.exists():
         c.fail(f"{cwd} no longer exists; resume needs the session's original folder")
     prompt = ("You were resumed after a restart. Reread your ticket "
               "(agentops/bin/ticket show $AGENT_TICKET) and your last handoff, then continue.")
     model, effort = resume_settings(role, row, conf)
+    if runtime == "codex":
+        codex_preflight()
+        if row.get("runtime") == "codex" and row.get("model"):
+            model = row["model"]  # a Codex session keeps the model it started on
     lead = row.get("lead") or lead_for(a.name, role, row.get("ticket"), None)
-    cmd = launch_command(a.name, role, cwd, row.get("ticket", ""), model, effort, row["session_id"], None, lead)
+    cmd = launch_command(a.name, role, cwd, row.get("ticket", ""), model, effort, row["session_id"], None, lead,
+                         runtime)
     p = pane_for(a.name)
     if p and not p["dead"]:
         c.fail(f"{a.name} is still running in pane {p['id']}")
@@ -268,10 +397,11 @@ def cmd_resume(a) -> None:
         pid = p["id"]
         pin_name(pid, a.name)
     else:
-        pid = new_pane(a.name, cwd, cmd, conf["window"])
+        pid = new_pane(a.name, cwd, cmd)
     if row.get("ticket"):
         tmux("set", "-p", "-t", pid, "@ticket", row["ticket"])
-    print(f"resumed {a.name} (session {row['session_id'][:8]}) in {cwd} — pane {pid}")
+    print(f"resumed {a.name} (session {row['session_id'][:8]}{', codex' if runtime == 'codex' else ''}) "
+          f"in {cwd} — pane {pid}")
     print(f"tip: tell it → {prompt}")
 
 
@@ -299,7 +429,7 @@ def cmd_up(a) -> None:
     # start the first one, `lead`; more are started by name (agent start lead-<area>).
     if not c.leads():
         cmd_start(argparse.Namespace(name="lead", role="lead", ticket=None, model=None, effort=None,
-                                     prompt=None, lead=None))
+                                     prompt=None, lead=None, runtime=None))
         started.append("lead")
     elif not any(pane_for(n) and not pane_for(n)["dead"] for n in c.leads()) and \
             not any(n in active_names() for n in c.leads()):
@@ -349,7 +479,8 @@ def cmd_list(a) -> None:
         state = st.get("state", "?")
         if state not in ("ended",) and st.get("pid") and not c.pid_alive(st["pid"]):
             state = "dead"
-        print(f"{name:16} {row.get('role',''):11} {row['session_id'][:8]}  {state:16} {row.get('cwd','')}")
+        print(f"{name:16} {row.get('role',''):11} {c.runtime_name(row.get('runtime', '')):6} "
+              f"{row['session_id'][:8]}  {state:16} {row.get('cwd','')}")
 
 
 def cmd_attach(a) -> None:
@@ -391,6 +522,8 @@ def main() -> None:
     s.add_argument("--lead", help="the lead this session reports to (default: the lead starting it, "
                                   "else the ticket's lead)")
     s.add_argument("--ticket"); s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--prompt")
+    s.add_argument("--runtime", choices=c.RUNTIMES, help="claude (Claude Code) or codex (OpenAI Codex CLI); "
+                                                        "default: the role's runtime in roles.tsv")
     s.set_defaults(f=cmd_start)
     s = sub.add_parser("resume"); s.add_argument("name"); s.set_defaults(f=cmd_resume)
     s = sub.add_parser("up"); s.add_argument("--open", action="store_true", help="then open iTerm attached")

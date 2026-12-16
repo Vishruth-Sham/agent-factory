@@ -1,6 +1,8 @@
-# Rules for every Claude Code session (agent-factory)
+# Rules for every agent session (agent-factory)
 
-Applies to the lead, every engineer, every on-demand role and every subagent. Each rule names the
+Applies to the lead, every engineer, every on-demand role and every subagent, on Claude Code or
+Codex (a Codex session gets these rules at launch, with `agentops/codex.md` mapping the Claude Code
+words below to Codex). Each rule names the
 check that enforces it; **(convention)** means no hook can check it, and the lead does at integration.
 How the team runs is in `agentops/README.md`. Ticket keys use the prefix in `agentops/config`
 (examples here use the default, `AF`).
@@ -20,14 +22,14 @@ How the team runs is in `agentops/README.md`. Ticket keys use the prefix in `age
 ## Who you are
 
 The banner at the start of your session says your name, role, ticket, what you may edit and your
-session id. Roles (models and efforts are set in `agentops/roles.tsv`):
+session id. Roles (models, efforts and runtimes are set in `agentops/roles.tsv`):
 
 | Role | Does | Edits |
 |---|---|---|
 | `lead`, `lead-<area>` | Turns design into tickets, starts its engineers, holds every gate for its tickets, integrates, keeps WORKLOG. Any number can run | docs, WORKLOG, merges; CLAUDE.md |
 | `cto` | Architecture, trade-offs, ADRs, contracts. Only when the human calls it | docs/architecture, decisions, contracts |
 | `eng-<area>` | Implements one ticket in its own worktree, hands off to its lead | its ticket's area |
-| `ops` | The harness itself: `.claude/`, `agentops/`, `scripts/`, this file | those |
+| `ops` | The harness itself: `.claude/`, `.codex/`, `agentops/`, `scripts/`, this file | those |
 | `scrum-master` | Matches waiting tickets to free engineers after the lead's OK, chases blocked work, stand-up | tickets' assignee (through `ticket assign`) |
 | `qa` | Answers the human's questions | proposed ADRs only |
 | `debug` | Finds root causes, writes fix briefs | nothing |
@@ -39,6 +41,9 @@ Any role can have many sessions: name them `<role>` or `<role>-<area>` (`lead-we
 - **Every engineer has one lead**, recorded when it starts (`agent start … --lead`, default: the
   lead starting it) and shown in its banner. Every ticket has a `lead:` too. An engineer sends its
   handoffs, BLOCKED and NEW BUG messages to its own lead only.
+- **Messages between sessions:** `SendMessage` between Claude sessions; `agentops/bin/msg <name> "…"`
+  reaches every session and is the only way to or from a Codex session. Each is logged in
+  `agentops/worklog/<sender>.md`. Below, "SendMessage" means whichever of the two reaches the recipient.
 - **Leads coordinate with each other directly** (`SendMessage`): shared files and contracts,
   dependencies between their tickets, the order they land in. A lead gives work only to its own
   engineers, and lands only its own tickets (`land` refuses another lead's; real runs take turns).
@@ -69,8 +74,10 @@ Any role can have many sessions: name them `<role>` or `<role>-<area>` (`lead-we
 6. **Never claim what you did not run.** Every "passes" quotes the command and its VERIFY RESULT line.
    **(convention)** The lead reruns it at the handed-off commit (`land --dry-run`).
 7. **Only closing a ticket asks the human:** a real `agentops/bin/land` run (it merges and closes the
-   ticket) or `ticket move <key> done`. The human's yes there is the approval to merge: the lead
-   merges a ticket only through `land`, or after that yes. Enforced by `guard_bash.py`. Everything
+   ticket) or `ticket move <key> done` (`ticket close <key>`). The human's yes there is the approval to merge: the lead
+   merges a ticket only through `land`, or after that yes. Enforced by `guard_bash.py` (Claude Code)
+   and `.codex/rules/agent-factory.rules` (Codex, which asks only for the exact spellings
+   `agentops/bin/land <KEY>` and `agentops/bin/ticket close <KEY> …`). Everything
    else is your judgement: before anything destructive or outward (a push, `rm -rf`,
    `reset --hard`, `git clean`, deleting a branch or a worktree) be sure it is yours to do and say
    what you are doing; when unsure, ask the lead. **(convention)**
@@ -114,6 +121,6 @@ Any role can have many sessions: name them `<role>` or `<role>-<area>` (`lead-we
 
 ## Where things live
 
-Agent management: `CLAUDE.md`, `WORKLOG.md`, `.claude/`, `agentops/` (tickets, handoffs, worklog,
+Agent management: `CLAUDE.md`, `AGENTS.md`, `WORKLOG.md`, `.claude/`, `.codex/`, `.agents/`, `agentops/` (tickets, handoffs, worklog,
 conversations, notes.md, sessions.tsv, reports, bin/), `scripts/verify`, `scripts/secret-scan`.
 Delete `agentops/` and `.claude/` and the product must still work.

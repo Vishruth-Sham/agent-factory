@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PostToolUse hooks.
 
-check_handoff   (Write|Edit on agentops/handoffs/**) the handoff has TICKET, COMMIT (a real
-                commit), VERIFY and RESULT with counts; otherwise Claude is told what's missing.
+check_handoff   (Write|Edit, or Codex's apply_patch, on agentops/handoffs/**) the handoff has TICKET,
+                COMMIT (a real commit), VERIFY and RESULT with counts; otherwise the session is told
+                what's missing.
 log_message     (SendMessage) appends the message, with time, sender and recipient, to
                 agentops/worklog/<sender>.md, so every message between sessions is on file.
 """
@@ -23,17 +24,18 @@ def block(reason: str) -> None:
 
 
 def check_handoff(data: dict) -> None:
-    ti = data.get("tool_input") or {}
-    path = Path(ti.get("file_path", ""))
-    if "agentops/handoffs/" not in str(path) or path.suffix != ".md":
-        return
-    try:
-        text = path.read_text()
-    except OSError:
-        return
-    problems = c.handoff_problems(text, cwd=data.get("cwd") or None)
-    if problems:
-        block(f"Handoff {path.name} is incomplete — fix it before sending:\n- " + "\n- ".join(problems))
+    cwd = data.get("cwd") or os.getcwd()
+    for raw in c.edited_paths(data.get("tool_name", ""), data.get("tool_input") or {}):
+        path = Path(raw) if Path(raw).is_absolute() else Path(cwd) / raw
+        if "agentops/handoffs/" not in str(path) or path.suffix != ".md":
+            continue
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        problems = c.handoff_problems(text, cwd=data.get("cwd") or None)
+        if problems:
+            block(f"Handoff {path.name} is incomplete — fix it before sending:\n- " + "\n- ".join(problems))
 
 
 def log_message(data: dict) -> None:
@@ -57,11 +59,7 @@ def log_message(data: dict) -> None:
             status = " · NOT DELIVERED"
     elif isinstance(resp, str) and re.match(r"\s*not (sent|delivered)", resp, re.I):
         status = " · NOT DELIVERED"
-    log = c.agentops_dir() / "worklog" / f"{sender}.md"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with c.Lock("worklog"):
-        with log.open("a") as f:
-            f.write(f"\n### {c.now()} · {sender} → {to}{status}{' · msg ' + msg_id[:8] if msg_id else ''}\n\n{str(text).strip()}\n")
+    c.log_message(sender, to, str(text), status, msg_id)
 
 
 def main() -> None:

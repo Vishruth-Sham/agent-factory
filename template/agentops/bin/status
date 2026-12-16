@@ -58,11 +58,14 @@ def lines_from_end(path: str):
 
 
 def reply_family(line: bytes) -> str:
-    """"opus" for one of the session's own replies written by claude-opus-…, otherwise ""."""
+    """"opus" for one of the session's own replies written by claude-opus-…; for a Codex transcript,
+    the model of a turn (its turn_context line, e.g. "gpt-6.3"); otherwise ""."""
     try:
         entry = json.loads(line)
     except ValueError:
         return ""
+    if isinstance(entry, dict) and entry.get("type") == "turn_context":
+        return str((entry.get("payload") or {}).get("model") or "")
     # Subagent (sidechain) replies are not the session's model.
     if not isinstance(entry, dict) or entry.get("type") != "assistant" or entry.get("isSidechain"):
         return ""

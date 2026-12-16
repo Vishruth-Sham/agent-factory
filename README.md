@@ -1,12 +1,13 @@
 # agent-factory
 
-A software factory for Claude Code: teams of Claude Code sessions (any number of leads, each with
+A software factory for Claude Code and OpenAI Codex: teams of agent sessions (any number of leads, each with
 its own engineers, a scrum master who routes work to free engineers, plus a CTO, QA, ops and debug
 on demand) that work a ticket board in parallel, each in its own git worktree and tmux
 window, with guard hooks, provenance on every commit, and one human approval per merged ticket.
+Each session runs on Claude Code or on the Codex CLI, chosen per role or per session, in one team.
 
-You install it into any git repository. It adds files under `.claude/`, `agentops/` and `scripts/`
-and touches nothing in your product code. Everything is plain Python 3 standard library plus shell.
+You install it into any git repository. It adds files under `.claude/`, `.codex/`, `.agents/`,
+`agentops/` and `scripts/` and touches nothing in your product code. Everything is plain Python 3 standard library plus shell.
 
 ```
                          you  ── "resume" / "status" / approve each merge
@@ -30,6 +31,7 @@ and touches nothing in your product code. Everything is plain Python 3 standard 
 
 | Piece | What it does |
 |---|---|
+| **Runtimes** (`roles.tsv`, `agent start … --runtime codex`) | Any role, or any one session, runs on Claude Code or the Codex CLI. Codex sessions get the same rules, role prompts, skills, guards, banner, notes, dashboard and conversation log; messages cross runtimes through `agentops/bin/msg`; the two approval gates use Codex's own prompt. Where Codex can't match is listed in `agentops/README.md` |
 | **Roles** (`.claude/agents/`, `agentops/roles.tsv`) | Prompts and model/effort per role: `lead`, `cto`, `qa`, `engineer`, `ops`, `debug`, plus a `reviewer` subagent. Any role can run many sessions (`lead-web`, `lead-api`) |
 | **Teams** | Each engineer reports to one lead (recorded at start, shown in its banner and the dashboard); tickets carry their lead; leads message each other to coordinate and land only their own tickets. `status --team` shows the tree |
 | **Scrum master** (`agentops/bin/assign`) | An optional role that finds waiting tickets and free engineers, proposes each match to the ticket's lead, assigns after the lead's OK, chases blocked work and gives the stand-up |
@@ -47,6 +49,8 @@ and touches nothing in your product code. Everything is plain Python 3 standard 
 ## Requirements
 
 - git, Python 3.10+, and [Claude Code](https://claude.com/claude-code) (`claude` on your PATH)
+- For Codex sessions: the [Codex CLI](https://github.com/openai/codex) (`codex` on your PATH, signed
+  in), and the repository trusted in Codex once (open `codex` there and say yes), so it loads `.codex/`
 - tmux, for the launcher and dashboard
 - The GitHub CLI `gh`, signed in, for `land` to open and merge pull requests
 - Optional, macOS: iTerm2, so `agent up --open` / `agent attach` show one tab per session
@@ -64,9 +68,10 @@ git clone https://github.com/Vishruth-Sham/agent-factory.git
 - `--dry-run` lists what would change.
 
 The installer never overwrites a file you already have. It merges instead: its hooks and deny rules
-are added to an existing `.claude/settings.json`, its rules go in `CLAUDE.agent-factory.md` with an
-`@CLAUDE.agent-factory.md` import added to your `CLAUDE.md`, and its ignore lines are appended to
-`.gitignore`.
+are added to an existing `.claude/settings.json` and `.codex/hooks.json`, its rules go in
+`CLAUDE.agent-factory.md` with an `@CLAUDE.agent-factory.md` import added to your `CLAUDE.md` and a
+marked section added to your `AGENTS.md`, `.agents/skills` links to `.claude/skills`, and its ignore
+lines are appended to `.gitignore`.
 
 Then, in the project:
 
@@ -74,7 +79,7 @@ Then, in the project:
    lives, and the invariants the reviewer must check on every change.
 2. Check `agentops/config` (prefix, main branch, remote, protected paths) and `agentops/roles.tsv`
    (models and efforts).
-3. Commit the new files (`git add .claude agentops scripts CLAUDE.md CLAUDE.agent-factory.md WORKLOG.md docs .gitignore`).
+3. Commit the new files (`git add .claude .codex .agents agentops scripts CLAUDE.md CLAUDE.agent-factory.md AGENTS.md WORKLOG.md docs .gitignore`).
 4. Start the team: `agentops/bin/agent up --open`, or open Claude Code in the repo and say "resume".
 
 Upgrade later with `./agent-factory/install.py ~/code/my-app --upgrade`: it replaces the harness's
@@ -98,6 +103,8 @@ Useful commands (all under `agentops/bin/`):
 agent up --open            # morning: the leads + everyone with active work, dashboard, needs-me window
 agent start lead-api       # a second lead with its own team; leads message each other to coordinate
 agent start scrum-master   # routes waiting tickets to free engineers, with each lead's OK
+agent start eng-3 --runtime codex --ticket APP-7   # one engineer on Codex, in the same team
+msg eng-3 "APP-7 is yours" # message any session, Claude or Codex
 assign status              # what waits for an engineer, and who is free on each team
 agent start cto            # on-demand roles: cto, qa, debug, ops
 agent resume eng-export    # same conversation, same worktree
@@ -116,6 +123,8 @@ of "passes" carries an executed count that the lead can rerun at the same commit
 ## Customise
 
 - **Roles:** add a line to `agentops/roles.tsv` and a prompt at `.claude/agents/<role>.md`.
+- **Runtimes:** the `runtime` column of `roles.tsv` (`claude` or `codex`); Codex model, sandbox,
+  approvals and hook trust in `agentops/config` (`codex_*`).
   Session names starting `eng-` default to the `engineer` role.
 - **Who may edit what:** `.claude/ownership.tsv` (`land` checks every diff against it; by default
   the codebase is open to everyone but `ops`, which edits only the harness).

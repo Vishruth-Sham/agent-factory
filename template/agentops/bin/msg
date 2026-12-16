@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Send a message to another session, on Claude Code or Codex.
+
+  msg <name> "text" [--ticket AF-N]       or  msg <name> --file f   (f may be - for stdin)
+  msg --list                              who can be messaged, and on which runtime
+
+Claude sessions can also use Claude Code's SendMessage with each other. Codex has nothing that
+reaches another session, so this is how a Codex session sends, and how anyone reaches a Codex one.
+
+Delivery: when the recipient is running in the team's tmux session and not waiting on an approval
+prompt, the message is typed into its window as a prompt starting
+`[agentops message from <sender>]`. Otherwise it waits in the recipient's inbox
+(agentops/state/inbox-<name>.jsonl) and is shown at the start of its next turn. Either way it is
+logged in agentops/worklog/<sender>.md, like every SendMessage.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import agentops_common as c  # noqa: E402
+
+TMUX = shutil.which("tmux") or "tmux"
+SESSION = os.environ.get("AGENTOPS_TMUX_SESSION", "agents")
+
+
+def tmux(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run([TMUX, *args], input=stdin, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess([TMUX, *args], 1, "", str(e))
+
+
+def live_pane(name: str) -> str:
+    """The tmux pane running `name`, or '' when it isn't running there (or tmux can't be reached,
+    as from inside a Codex sandbox)."""
+    proc = tmux("list-panes", "-s", "-t", SESSION, "-F", "#{pane_id}\t#{@name}\t#{pane_dead}")
+    if proc.returncode != 0:
+        return ""
+    for line in proc.stdout.splitlines():
+        pid, pname, dead = (line.split("\t") + ["", "", ""])[:3]
+        if pname == name and dead != "1":
+            return pid
+    return ""
+
+
+def waiting_on_human(name: str) -> bool:
+    """Typing into a session that shows an approval prompt would answer the prompt."""
+    row = c.latest_by_name(name) or {}
+    return c.read_state(row.get("session_id", "")).get("state") == "waiting for you"
+
+
+def type_into(pane: str, text: str) -> bool:
+    """Paste the message as one bracketed paste (newlines stay inside it), then press Enter."""
+    buf = f"agentops-msg-{os.getpid()}"
+    if tmux("load-buffer", "-b", buf, "-", stdin=text).returncode != 0:
+        return False
+    if tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", pane).returncode != 0:
+        tmux("delete-buffer", "-b", buf)
+        return False
+    time.sleep(0.3)  # let the TUI take the paste before the Enter that submits it
+    return tmux("send-keys", "-t", pane, "Enter").returncode == 0
+
+
+def known() -> dict:
+    latest = {}
+    for row in c.read_registry():
+        if row.get("name"):
+            latest[row["name"]] = row
+    return latest
+
+
+def text_from(inline: str | None, path: str | None) -> str:
+    if inline is not None and path is not None:
+        sys.exit("msg: give the text inline or with --file, not both")
+    if path is not None:
+        inline = sys.stdin.read() if path == "-" else Path(path).read_text()
+    text = (inline or "").strip()
+    if not text:
+        sys.exit("msg: the message is empty")
+    return text
+
+
+def cmd_list() -> None:
+    for name, row in sorted(known().items()):
+        state = "ended" if row.get("ended_at") else ("running" if live_pane(name) else "not running")
+        print(f"{name:16} {row.get('role', ''):12} {c.runtime_name(row.get('runtime', '')):6} {state}")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="msg", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("to", nargs="?")
+    p.add_argument("text", nargs="?")
+    p.add_argument("--file", help="read the message from this file, or - for stdin")
+    p.add_argument("--ticket", help="the ticket it is about (default: yours)")
+    p.add_argument("--list", action="store_true", help="who can be messaged")
+    a = p.parse_args()
+    if a.list:
+        return cmd_list()
+    if not a.to:
+        p.error("name the recipient: msg <name> \"text\"")
+    me = c.identity()
+    sender = me["name"] or "human"
+    if a.to == sender:
+        c.fail("that's you")
+    # A Codex session registers at its first prompt, not at launch: a live window counts too.
+    if a.to not in known() and not live_pane(a.to):
+        names = ", ".join(sorted(known())) or "none yet"
+        c.fail(f"no session named {a.to} (sessions: {names})")
+    text = text_from(a.text, a.file)
+    ticket = (a.ticket or me["ticket"] or "").upper()
+    line = c.message_text(sender, text, ticket)
+    pane = "" if waiting_on_human(a.to) else live_pane(a.to)
+    if pane and type_into(pane, line):
+        status, said = "", f"delivered to {a.to} (typed into its window)"
+    else:
+        c.inbox_put(a.to, sender, text, ticket)
+        status, said = " · queued", f"queued for {a.to}: it sees the message at the start of its next turn"
+    c.log_message(sender, a.to, (f"[{ticket}] " if ticket else "") + text, status)
+    print(said)
+
+
+if __name__ == "__main__":
+    main()

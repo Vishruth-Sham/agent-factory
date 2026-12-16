@@ -70,6 +70,12 @@ CONFIG_DEFAULTS = {
     "main_branch": "main",       # the branch land merges into
     "remote": "origin",          # the git remote land pushes to
     "protected": "",             # space-separated path globs no session may edit (vendored code, fixtures …)
+    # Codex sessions (runtime codex in roles.tsv, or `agent start … --runtime codex`)
+    "codex_model": "",           # model for Codex sessions; empty: Codex's own default
+    "codex_sandbox": "workspace-write",  # read-only | workspace-write | danger-full-access
+    "codex_approval": "on-request",      # on-request | never
+    "codex_network": "yes",      # workspace-write sandbox may reach the network (git push, gh)
+    "codex_hook_trust": "bypass",  # bypass: run the project's hooks without /hooks review; review: you trust them in Codex
 }
 
 
@@ -125,6 +131,7 @@ def identity() -> dict:
         "model": os.environ.get("AGENT_MODEL", ""),
         "effort": os.environ.get("AGENT_EFFORT", ""),
         "lead": os.environ.get("AGENT_LEAD", ""),
+        "runtime": runtime_name(os.environ.get("AGENT_RUNTIME", "")),
     }
 
 
@@ -134,8 +141,17 @@ def is_registered() -> bool:
 
 # --------------------------------------------------------------------------- roles and leads
 
+RUNTIMES = ("claude", "codex")
+
+
+def runtime_name(value: str) -> str:
+    """`claude` or `codex`; anything else (blank, an old roles.tsv's window column) is claude."""
+    value = (value or "").strip().lower()
+    return value if value in RUNTIMES else "claude"
+
+
 def roles() -> dict:
-    """agentops/roles.tsv: role -> {model, effort, worktree, window}."""
+    """agentops/roles.tsv: role -> {model, effort, worktree, runtime}."""
     out = {}
     path = main_root() / "agentops" / "roles.tsv"
     if not path.exists():
@@ -145,8 +161,9 @@ def roles() -> dict:
         if not line:
             continue
         parts = line.split()
+        # The fifth column was once `window` (unused): any value there that is not a runtime is claude.
         out[parts[0]] = {"model": parts[1], "effort": parts[2], "worktree": parts[3] == "yes",
-                         "window": parts[4] if len(parts) > 4 else ""}  # unused: one window each
+                         "runtime": runtime_name(parts[4] if len(parts) > 4 else "")}
     return out
 
 
@@ -235,7 +252,7 @@ class Lock:
 
 REGISTRY_FIELDS = [
     "started_at", "ended_at", "name", "role", "session_id", "source", "ticket",
-    "model", "effort", "cwd", "branch", "transcript_path", "parent", "lead",
+    "model", "effort", "cwd", "branch", "transcript_path", "parent", "lead", "runtime",
 ]
 
 
@@ -335,8 +352,11 @@ def pid_alive(pid) -> bool:
         return True
 
 
-def find_claude_pid() -> int | None:
-    """Walk up from this process to the Claude Code process that ran the hook."""
+AGENT_PROGRAMS = ("claude", "codex")
+
+
+def find_agent_pid() -> int | None:
+    """Walk up from this process to the Claude Code or Codex process that ran the hook."""
     pid = os.getppid()
     for _ in range(8):
         proc = run(["ps", "-o", "ppid=,command=", "-p", str(pid)])
@@ -344,7 +364,7 @@ def find_claude_pid() -> int | None:
             return None
         ppid, _, command = proc.stdout.strip().partition(" ")
         first = command.strip().split(" ")[0]
-        if os.path.basename(first) == "claude" or "/claude" in first:
+        if os.path.basename(first) in AGENT_PROGRAMS or any(f"/{p}" in first for p in AGENT_PROGRAMS):
             return pid
         try:
             pid = int(ppid)
@@ -540,3 +560,142 @@ def unread_notes(name: str, session_id: str, limit: int = 10) -> list[str]:
     if len(rows) > limit:
         lines.insert(0, f"({len(rows) - limit} older unread notes: agentops/bin/note list)")
     return lines
+
+
+# --------------------------------------------------------------------------- Codex
+
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.M)
+
+
+def patch_paths(patch: str) -> list[str]:
+    """Every path a Codex apply_patch touches (added, updated, deleted, or moved to), in order."""
+    return list(dict.fromkeys(a or b for a, b in PATCH_FILE.findall(patch or "")))
+
+
+def edited_paths(tool_name: str, tool_input: dict) -> list[str]:
+    """The files an edit tool call writes: Claude's Edit/Write/MultiEdit/NotebookEdit, or Codex's apply_patch."""
+    tool_input = tool_input or {}
+    if tool_name == "apply_patch" or (isinstance(tool_input.get("command"), str)
+                                      and "*** Begin Patch" in tool_input["command"]):
+        return patch_paths(tool_input.get("command") or tool_input.get("patch") or tool_input.get("input") or "")
+    path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    return [path] if path else []
+
+
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def codex_trusts(project: Path) -> bool | None:
+    """Whether Codex's user config marks `project` trusted: True, False, or None when it can't tell."""
+    path = codex_home() / "config.toml"
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except ImportError:  # Python 3.10
+        m = re.search(rf'\[projects\."{re.escape(str(project))}"\][^\[]*trust_level\s*=\s*"(\w+)"', text)
+        return (m.group(1) == "trusted") if m else False
+    except ValueError:
+        return None
+    entry = (data.get("projects") or {}).get(str(project)) or {}
+    return entry.get("trust_level") == "trusted"
+
+
+# --------------------------------------------------------------------------- per-turn log (Codex)
+# Claude Code's conversation log is read back from its transcript at Stop. A Codex transcript does
+# not hold the shell commands a turn ran (they sit inside code-mode scripts), so for Codex sessions
+# the hooks write the turn down as it happens: the prompt at UserPromptSubmit, each tool call at
+# PreToolUse, each refusal from the guard that refused it.
+
+def turn_file(session_id: str) -> Path:
+    return state_dir() / f"{session_id}.turn.jsonl"
+
+
+def turn_start(session_id: str, prompt: str) -> None:
+    turn_file(session_id).write_text(json.dumps({"prompt": prompt, "at": now()}) + "\n")
+
+
+def turn_add(session_id: str, **entry) -> None:
+    """Append one event to this turn's log. Hooks run in parallel: one short append each."""
+    if not session_id:
+        return
+    with turn_file(session_id).open("a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def turn_read(session_id: str) -> list[dict]:
+    try:
+        lines = turn_file(session_id).read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+# --------------------------------------------------------------------------- messages between sessions
+# Claude sessions message each other with Claude Code's SendMessage. Codex has nothing that reaches
+# another process's session, so agentops/bin/msg carries messages for every runtime: typed into the
+# recipient's tmux pane when it is running, otherwise kept in its inbox and shown at its next turn.
+
+MESSAGE_HEAD = re.compile(r"^\[agentops message from ([^\]\s]+)(?: · ([^\]]*))?\]\s*", re.M)
+
+
+def message_text(sender: str, text: str, ticket: str = "") -> str:
+    return f"[agentops message from {sender}{' · ' + ticket if ticket else ''}] {text.strip()}"
+
+
+def inbox_path(name: str) -> Path:
+    return state_dir() / f"inbox-{name}.jsonl"
+
+
+def inbox_put(name: str, sender: str, text: str, ticket: str = "") -> None:
+    with Lock(f"inbox-{name}"):
+        with inbox_path(name).open("a") as f:
+            f.write(json.dumps({"at": now(), "from": sender, "ticket": ticket, "text": text}) + "\n")
+
+
+def inbox_take(name: str) -> list[dict]:
+    """Every waiting message for `name`, oldest first; the inbox is emptied."""
+    path = inbox_path(name)
+    if not path.exists():
+        return []
+    with Lock(f"inbox-{name}"):
+        try:
+            lines = path.read_text().splitlines()
+            path.unlink()
+        except FileNotFoundError:
+            return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def log_message(sender: str, to: str, text: str, status: str = "", msg_id: str = "") -> None:
+    """agentops/worklog/<sender>.md: every message between sessions, whichever way it was sent."""
+    log = agentops_dir() / "worklog" / f"{sender}.md"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with Lock("worklog"):
+        with log.open("a") as f:
+            f.write(f"\n### {now()} · {sender} → {to}{status}{' · msg ' + msg_id[:8] if msg_id else ''}"
+                    f"\n\n{str(text).strip()}\n")
+
+
+def runtime_of(name: str) -> str:
+    """The runtime a session runs on: its registry row, else its role's default."""
+    row = latest_by_name(name) or {}
+    if row.get("runtime"):
+        return runtime_name(row["runtime"])
+    return (roles().get(infer_role(name)) or {}).get("runtime", "claude")

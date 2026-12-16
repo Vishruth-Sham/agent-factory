@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import agentops_common as c  # noqa: E402
 
-HARNESS = (".claude/", "agentops/", "CLAUDE.md")
+HARNESS = (".claude/", ".codex/", ".agents/", "agentops/", "CLAUDE.md", "AGENTS.md")
 MAIN = c.config()["main_branch"]
 REMOTE = c.config()["remote"]
 COUNTS = re.compile(r"executed=(\d+) passed=(\d+) failed=(\d+) skipped=(\d+)")

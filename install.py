@@ -9,8 +9,12 @@ scripts/secret-scan, role prompts and skills); your settings, roles, tickets and
 
 Existing files are merged, not replaced:
 - .claude/settings.json: agent-factory's hooks and deny rules are added next to yours.
+- .codex/hooks.json: the same for Codex sessions (agent-factory's own entries are refreshed on --upgrade).
 - CLAUDE.md: the rules go in CLAUDE.agent-factory.md, and CLAUDE.md gets an `@CLAUDE.agent-factory.md`
   import line (Claude Code reads imported files as part of CLAUDE.md).
+- AGENTS.md (read by Codex): a marked agent-factory section pointing to the same rules.
+- .agents/skills (where Codex finds skills): a link to .claude/skills, or one link per skill if
+  the folder exists already.
 - .gitignore: the lines agent-factory needs are appended.
 
 Standard library only (Python 3.10+).
@@ -30,10 +34,23 @@ HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "template"
 RULES = "CLAUDE.agent-factory.md"
 IMPORT_LINE = f"@{RULES}"
-MERGED = {".claude/settings.json", "CLAUDE.md", RULES}
+CODEX_HOOKS = ".codex/hooks.json"
+MERGED = {".claude/settings.json", CODEX_HOOKS, "CLAUDE.md", RULES}
+AGENTS_START, AGENTS_END = "<!-- agent-factory: start (install.py rewrites this section) -->", "<!-- agent-factory: end -->"
+AGENTS_SECTION = f"""{AGENTS_START}
+## agent-factory
+
+This repository runs agent-factory: a team of Claude Code and Codex sessions working a ticket
+board. Its rules are in `CLAUDE.agent-factory.md` and apply to every Codex session here; how they
+map to Codex (messages, skills, approvals) is in `agentops/codex.md`. Sessions started with
+`agentops/bin/agent` get both at launch. If you were started by hand, read both before you change
+anything, and treat yourself as a human-driven session (no ticket, no team).
+{AGENTS_END}
+"""
 # Code that --upgrade replaces. Everything else under template/ is the project's own once installed.
 CODE = (".claude/hooks/", ".claude/agents/", ".claude/skills/", "agentops/bin/", "agentops/lib/",
-        "agentops/README.md", "scripts/verify", "scripts/secret-scan", RULES)
+        "agentops/README.md", "agentops/codex.md", ".codex/rules/agent-factory.rules",
+        "scripts/verify", "scripts/secret-scan", RULES)
 GITIGNORE = ["# agent-factory", ".env", "**/.env", "!.env.example", "agentops/state/", ".worktrees/",
              "claude-code-transcripts/", "__pycache__/"]
 EXECUTABLE = ("scripts/verify", "scripts/secret-scan", ".claude/hooks/run")
@@ -86,6 +103,71 @@ def merge_settings(target: Path, dry: bool, log: list[str]) -> None:
     log.append(f"{'merge':9} .claude/settings.json")
     if not dry:
         path.write_text(json.dumps(theirs, indent=2) + "\n")
+
+
+def ours(group: dict) -> bool:
+    """A Codex hook group agent-factory wrote (any version)."""
+    return any(".claude/hooks/run" in h.get("command", "") for h in group.get("hooks", []))
+
+
+def merge_codex_hooks(target: Path, upgrade: bool, dry: bool, log: list[str]) -> None:
+    """Add agent-factory's Codex hooks to an existing .codex/hooks.json; on --upgrade, replace the
+    ones an earlier version added. Hooks of your own are kept."""
+    path = target / CODEX_HOOKS
+    if not path.exists():
+        return copy(CODEX_HOOKS, target, dry, log, "add")
+    mine = json.loads((TEMPLATE / CODEX_HOOKS).read_text())["hooks"]
+    theirs = json.loads(path.read_text())
+    before = json.dumps(theirs, sort_keys=True)
+    hooks = theirs.setdefault("hooks", {})
+    for event, groups in mine.items():
+        have = hooks.setdefault(event, [])
+        if upgrade:
+            have[:] = [g for g in have if not ours(g)]
+        for group in groups:
+            if group not in have:
+                have.append(group)
+    if json.dumps(theirs, sort_keys=True) == before:
+        return
+    log.append(f"{'merge':9} {CODEX_HOOKS}")
+    if not dry:
+        path.write_text(json.dumps(theirs, indent=2) + "\n")
+
+
+def merge_agents_md(target: Path, dry: bool, log: list[str]) -> None:
+    path = target / "AGENTS.md"
+    text = path.read_text() if path.exists() else ""
+    if AGENTS_SECTION in text:
+        return
+    pattern = re.compile(re.escape(AGENTS_START) + r".*?" + re.escape(AGENTS_END) + r"\n?", re.S)
+    if pattern.search(text):
+        new, why = pattern.sub(lambda _: AGENTS_SECTION, text), "upgrade"
+    else:
+        new, why = (text.rstrip() + "\n\n" if text else "") + AGENTS_SECTION, "merge" if text else "add"
+    log.append(f"{why:9} AGENTS.md (agent-factory section)")
+    if not dry:
+        path.write_text(new)
+
+
+def link_skills(target: Path, dry: bool, log: list[str]) -> None:
+    """Codex finds skills in .agents/skills: point it at .claude/skills, the one copy."""
+    # Decision: links, not copies, so a skill edited in .claude/skills is the one both runtimes read.
+    # Rejected: copying at install, which left Codex on the old text after every edit.
+    skills = target / ".agents" / "skills"
+    if skills.is_symlink() or not (TEMPLATE / ".claude" / "skills").is_dir():
+        return
+    if not skills.exists():
+        log.append(f"{'link':9} .agents/skills -> ../.claude/skills")
+        if not dry:
+            skills.parent.mkdir(parents=True, exist_ok=True)
+            skills.symlink_to(Path("..") / ".claude" / "skills", target_is_directory=True)
+        return
+    for skill in sorted((TEMPLATE / ".claude" / "skills").iterdir()):
+        link = skills / skill.name
+        if skill.is_dir() and not link.exists() and not link.is_symlink():
+            log.append(f"{'link':9} .agents/skills/{skill.name} -> ../../.claude/skills/{skill.name}")
+            if not dry:
+                link.symlink_to(Path("..") / ".." / ".claude" / "skills" / skill.name, target_is_directory=True)
 
 
 def merge_claude_md(target: Path, upgrade: bool, dry: bool, log: list[str]) -> None:
@@ -152,17 +234,23 @@ def main() -> int:
         elif a.upgrade and is_code(rel):
             copy(rel, target, a.dry_run, log, "upgrade")
     merge_settings(target, a.dry_run, log)
+    merge_codex_hooks(target, a.upgrade, a.dry_run, log)
     merge_claude_md(target, a.upgrade, a.dry_run, log)
+    merge_agents_md(target, a.dry_run, log)
+    link_skills(target, a.dry_run, log)
     merge_gitignore(target, a.dry_run, log)
     set_config(target, a.prefix, a.protected, a.dry_run, log)
     print("\n".join(log) if log else "nothing to do: already installed (use --upgrade for a newer version)")
     if not a.dry_run and log:
         print(f"\nagent-factory installed in {target}.")
         print("Next: fill in 'The project' in CLAUDE.agent-factory.md, review agentops/config, commit,")
+        print("(for Codex sessions: open codex in the repo once and trust it, so it loads .codex/),")
         print("then run  agentops/bin/agent up --open  (or say 'resume' to Claude in that repo).")
     missing = [tool for tool in ("git", "tmux", "claude", "gh") if shutil.which(tool) is None]
     if missing:
         print(f"\nnote: not on PATH here: {', '.join(missing)} (see the README's requirements)")
+    if shutil.which("codex") is None:
+        print("note: codex is not on PATH: Codex sessions (runtime codex) need the Codex CLI")
     return 0
 
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Find, reconcile, back up and collect this project's Claude Code transcripts.
+"""Find, reconcile, back up and collect this project's Claude Code and Codex transcripts.
 
-  transcripts check      reconcile ~/.claude/projects against sessions.tsv and commit trailers
+  transcripts check      reconcile ~/.claude/projects and ~/.codex/sessions against sessions.tsv
+                         and commit trailers
   transcripts backup     sync matched folders into claude-code-transcripts/ (gitignored) and
                          ~/claude-archive/<repo>/ — adds and updates, never deletes
   transcripts collect    archive: check (must be clean), final sync, MANIFEST.tsv with sha256,
@@ -9,6 +10,8 @@
 
 A transcript belongs to the project when the `cwd` recorded inside it is the main checkout, a
 worktree, or a folder listed in agentops/transcript-dirs.txt. Folder names are never trusted alone.
+Codex transcripts (rollout-*.jsonl, under $CODEX_HOME/sessions/<year>/<month>/<day>/) are copied
+into a `codex-sessions/` folder next to Claude Code's.
 """
 from __future__ import annotations
 
@@ -26,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import agentops_common as c  # noqa: E402
 
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR", Path.home() / ".claude" / "projects"))
+CODEX_SESSIONS = c.codex_home() / "sessions"
+CODEX_FOLDER = "codex-sessions"  # where Codex transcripts go in the backups
 
 
 def roots() -> list[Path]:
@@ -73,18 +78,38 @@ def transcript_meta(path: Path) -> dict:
     return meta
 
 
+def codex_meta(path: Path) -> dict:
+    """cwd, session id and start time from a Codex rollout's first line (its session_meta)."""
+    meta = {"cwd": "", "sessionId": "", "first": "", "last": 0.0, "lines": 0}
+    try:
+        with path.open() as f:
+            head = json.loads(f.readline() or "{}")
+        meta["last"] = path.stat().st_mtime
+    except (OSError, json.JSONDecodeError):
+        return meta
+    if head.get("type") == "session_meta":
+        payload = head.get("payload") or {}
+        meta.update(cwd=payload.get("cwd", ""), sessionId=payload.get("id") or payload.get("session_id", ""),
+                    first=payload.get("timestamp", ""))
+    return meta
+
+
 def find() -> list[dict]:
     rts = roots()
     found = []
-    if not PROJECTS.exists():
-        return found
-    for folder in PROJECTS.iterdir():
-        if not folder.is_dir():
-            continue
-        for f in folder.glob("*.jsonl"):
-            meta = transcript_meta(f)
-            if meta["cwd"] and in_project(meta["cwd"], rts):
-                found.append({"path": f, "folder": folder, **meta})
+    if PROJECTS.exists():
+        for folder in PROJECTS.iterdir():
+            if not folder.is_dir():
+                continue
+            for f in folder.glob("*.jsonl"):
+                meta = transcript_meta(f)
+                if meta["cwd"] and in_project(meta["cwd"], rts):
+                    found.append({"path": f, "folder": folder, "dest": folder.name, **meta})
+    if CODEX_SESSIONS.exists():
+        for f in CODEX_SESSIONS.rglob("rollout-*.jsonl"):
+            meta = codex_meta(f)
+            if meta["cwd"] and meta["sessionId"] and in_project(meta["cwd"], rts):
+                found.append({"path": f, "folder": f.parent, "dest": CODEX_FOLDER, **meta})
     return found
 
 
@@ -102,7 +127,7 @@ def cmd_check(a) -> int:
     unregistered = [f for f in found if f["sessionId"] not in reg_ids]
     trailers = commit_sessions()
     unbacked = sorted(t for t in trailers if not any(fid.startswith(t) for fid in by_id))
-    folders = sorted({str(f["folder"].name) for f in found})
+    folders = sorted({f["dest"] for f in found})
     print(f"transcripts found: {len(found)} in {len(folders)} folder(s)")
     for name in folders:
         print(f"  {name}")
@@ -130,7 +155,7 @@ def cmd_check(a) -> int:
 def sync(found: list[dict], dest: Path) -> int:
     copied = 0
     for f in found:
-        target = dest / f["folder"].name
+        target = dest / f["dest"]
         target.mkdir(parents=True, exist_ok=True)
         src_file = f["path"]
         dst_file = target / src_file.name
@@ -139,7 +164,7 @@ def sync(found: list[dict], dest: Path) -> int:
             shutil.copy2(src_file, dst_file)
             copied += 1
         side = f["folder"] / src_file.stem          # subagents/, tool-results/, …
-        if side.is_dir():
+        if f["dest"] != CODEX_FOLDER and side.is_dir():
             for p in side.rglob("*"):
                 if p.is_file():
                     q = target / src_file.stem / p.relative_to(side)
@@ -182,7 +207,7 @@ def cmd_collect(a) -> int:
     lines = ["file\tsession_id\tname\trole\tsha256_of_original"]
     for f in sorted(found, key=lambda f: str(f["path"])):
         r = reg.get(f["sessionId"], {})
-        rel = f"{f['folder'].name}/{f['path'].name}"
+        rel = f"{f['dest']}/{f['path'].name}"
         lines.append(f"{rel}\t{f['sessionId']}\t{r.get('name','')}\t{r.get('role','')}\t{sha256(f['path'])}")
     (dest / "MANIFEST.tsv").write_text("\n".join(lines) + "\n")
     print(f"collect: {len(found)} transcripts in {dest}, MANIFEST.tsv written")

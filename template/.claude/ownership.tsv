@@ -13,6 +13,9 @@
 
 # The harness manager: tooling only, no product code
 ops	.claude/*
+ops	.codex/*
+ops	.agents/*
 ops	agentops/*
 ops	scripts/*
 ops	CLAUDE.md
+ops	AGENTS.md

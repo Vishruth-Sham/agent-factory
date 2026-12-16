@@ -5,7 +5,12 @@ deny  reading or printing .env; `git add -A|.|--all|-u`; `git commit -a`; a test
       tail/head; force push; a shell write to a protected path (agentops/config); a commit without
       Ticket:/Agent:/Session: trailers (registered sessions); a commit whose staged changes
       contain a secret value.
-ask   closing a ticket: a real `agentops/bin/land` run, or `ticket move <key> done`.
+ask   closing a ticket: a real `agentops/bin/land` run, `ticket move <key> done` or `ticket close <key>`.
+
+Codex sessions (AGENT_RUNTIME=codex) get the same denies. Codex hooks cannot ask, so the two gates
+work the Codex way: .codex/rules/agent-factory.rules makes Codex itself ask the human before
+`agentops/bin/land` and `agentops/bin/ticket close`, and this guard refuses any other spelling of
+them (a wrapper, a chain, `ticket move … done`) so the rule always sees the command.
 """
 import json
 import os
@@ -18,6 +23,7 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[2]  # the main checkout: hooks run from there (see run)
 sys.path.insert(0, str(PROJECT / "agentops" / "lib"))
 c = sl = None  # imported in load_helpers(): an import error must reach the fail-closed handler
+DATA: dict = {}  # this call's hook input
 
 
 def load_helpers() -> None:
@@ -30,7 +36,22 @@ def load_helpers() -> None:
 TEST_RUNNERS = r"(pytest|py\.test|unittest|scripts/verify|npm (run )?test|pnpm test|yarn test|bun test|vitest|jest|go test|cargo test|make test|node --test)"
 
 
+def codex() -> bool:
+    return os.environ.get("AGENT_RUNTIME") == "codex"
+
+
 def decide(decision: str, reason: str) -> None:
+    if codex():
+        # Codex has no "ask" from a hook (it counts as a failed hook, and the command runs): a guard
+        # that would ask refuses instead. The gates that need the human go through Codex's own
+        # approval prompt (codex_gate below).
+        if decision == "ask":
+            decision = "deny"
+        if decision == "deny" and DATA and c is not None:
+            try:
+                c.turn_add(DATA.get("session_id", ""), id=DATA.get("tool_use_id", ""), refused=reason)
+            except OSError:
+                pass
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                              "permissionDecision": decision,
                                              "permissionDecisionReason": reason}}))
@@ -111,12 +132,36 @@ def plain_dry_run(words: list[str]) -> bool:
 
 
 def closes_ticket(cmd: str) -> bool:
-    """`ticket move <key> done`, in any form the shell guard can see."""
+    """`ticket move <key> done` or `ticket close <key>`, in any form the shell guard can see."""
     pipelines = sl.parse(cmd)
     if pipelines is None:
-        return bool(re.search(r"\bticket\b.*\bmove\b.*\bdone\b", cmd))
-    return any(any(w.endswith("ticket") for w in part.words) and "move" in part.words and "done" in part.words
+        return bool(re.search(r"\bticket\b.*(\bmove\b.*\bdone\b|\bclose\b)", cmd))
+    return any(any(w.endswith("ticket") for w in part.words)
+               and ("move" in part.words and "done" in part.words or "close" in part.words)
                for p in pipelines for part in p)
+
+
+LAND = ("agentops/bin/land", "./agentops/bin/land")
+TICKET = ("agentops/bin/ticket", "./agentops/bin/ticket")
+
+
+def codex_gate(cmd: str) -> str:
+    """For a Codex session: '' when the command is a gate spelled the way
+    .codex/rules/agent-factory.rules matches it (so Codex asks the human), else how to spell it."""
+    pipelines = sl.parse(cmd)
+    alone = pipelines is not None and len(pipelines) == 1 and len(pipelines[0]) == 1
+    part = pipelines[0][0] if alone else None
+    # Codex matches rules only against plain commands: a redirect, heredoc or $variable makes it
+    # check the whole `bash -lc` line, which no rule names, and the gate would not ask.
+    plain = part is not None and not part.writes and not part.data and not any(part.dyn)
+    words = part.words if plain else []
+    if words[:1] and words[0] in LAND:
+        return ""
+    if len(words) > 1 and words[0] in TICKET and words[1] == "close":
+        return ""
+    return ("On Codex, a command that closes a ticket must run on its own, spelled exactly "
+            "`agentops/bin/land <KEY>` or `agentops/bin/ticket close <KEY> --sha <sha> --verify \"<cmd>\"` "
+            "(not `ticket move … done`, not in a chain or wrapper), so Codex asks the human to approve it.")
 
 
 def runs_land(cmd: str) -> bool:
@@ -186,6 +231,7 @@ def check_commit(cmd: str, cwd: str) -> None:
 def main() -> None:
     load_helpers()
     data = json.load(sys.stdin)
+    DATA.update(data)
     cmd = (data.get("tool_input") or {}).get("command", "")
     cwd = data.get("cwd") or ""
     if not cmd:
@@ -195,7 +241,7 @@ def main() -> None:
     # ---- secrets
     if re.search(r"(^|[\s/'\"=<])\.env(\s|$|['\";|&)])", cmd) and not re.search(r"\.env\.example", cmd):
         if not re.search(r"^\s*(git\s+(check-ignore|status|ls-files))", cmd):
-            decide("deny", "Secrets: commands that touch .env are blocked for Claude sessions "
+            decide("deny", "Secrets: commands that touch .env are blocked for agent sessions "
                            "(they would put values in the transcript). Run it yourself, or have code "
                            "read the file at runtime.")
     if re.search(r"\b(printenv|env)\b\s*($|\|)", flat) or re.search(r"\bset\s*\|", flat):
@@ -235,6 +281,11 @@ def main() -> None:
         reasons.append("Approval gate: land merges this ticket into main and closes it.")
     if closes_ticket(cmd):
         reasons.append("Approval gate: this closes a ticket (moves it to done).")
+    if reasons and codex():
+        spelled = codex_gate(cmd)
+        if spelled:
+            decide("deny", " | ".join(dict.fromkeys(reasons)) + "\n" + spelled)
+        return  # Codex's prompt rule asks the human; PermissionRequest marks the session waiting
     if reasons:
         mark_waiting(data, " | ".join(dict.fromkeys(reasons)))
         decide("ask", " | ".join(dict.fromkeys(reasons)))
@@ -245,6 +296,7 @@ if __name__ == "__main__":
         main()
     except Exception as error:  # SystemExit (decide) is not an Exception and passes through
         # Decision: fail closed. A crash exits 1, which Claude Code treats as "no opinion", so the
-        # command would run unchecked. Rejected: letting the hook fail open.
+        # command would run unchecked. Rejected: letting the hook fail open. (On Codex, decide turns
+        # the ask into a refusal.)
         decide("ask", f"The shell guard failed ({type(error).__name__}: {error}); asking instead of "
                       "letting this command run unchecked.")

@@ -5,6 +5,7 @@
              [--priority p] [--assignee name] [--lead L] [--links "blocked-by AF-3"]
              [--body "…" | --body-file f]
   ticket move <key> <status> [--sha <sha> --verify "<cmd>"] [--reason "…"]
+  ticket close <key> --sha <sha> [--verify "<cmd>"]    the same as `move <key> done`
   ticket assign <key> <name> [--lead L]
   ticket comment <key> "text" | ticket comment <key> --file f   (f may be - for stdin)
   ticket link <key> <blocks|blocked-by|relates|caused-by|parent> <other-key>
@@ -117,8 +118,13 @@ def cmd_new(a) -> None:
     print(key)
     if a.type == "bug" and not a.assignee:
         lead = t["lead"] or "your lead"
-        print(f"{key} is untriaged. Tell {lead}: SendMessage to {lead} "
+        print(f"{key} is untriaged. Tell {lead}: {send_how()} to {lead} "
               f"\"NEW BUG {key}: {a.title}\". Its next turn lists it either way.")
+
+
+def send_how() -> str:
+    """SendMessage from a Claude session; agentops/bin/msg from a Codex one."""
+    return "agentops/bin/msg" if c.identity()["runtime"] == "codex" else "SendMessage (or agentops/bin/msg)"
 
 
 def lead_for_new(explicit: str | None) -> str:
@@ -225,7 +231,7 @@ def cmd_assign(a) -> None:
         t["status"] = "todo"
         moved = "; status backlog → todo"
     save(t, f"assignee {old} → {a.name}{moved}")
-    print(f"{t['key']} assigned to {a.name}. Notify them: SendMessage to {a.name} "
+    print(f"{t['key']} assigned to {a.name}. Notify them: {send_how()} to {a.name} "
           f"\"ASSIGNED {t['key']}: {t.get('title')}\"")
 
 
@@ -354,6 +360,10 @@ def main() -> None:
     m = sub.add_parser("move"); m.add_argument("key"); m.add_argument("status")
     m.add_argument("--sha"); m.add_argument("--verify"); m.add_argument("--reason")
     m.set_defaults(f=cmd_move)
+    # Decision: closing has its own word, so Codex's prefix rule (.codex/rules) can ask the human
+    # for exactly this. `move <key> done` puts the key between the words a rule would match.
+    m = sub.add_parser("close"); m.add_argument("key"); m.add_argument("--sha"); m.add_argument("--verify")
+    m.set_defaults(f=cmd_move, status="done", reason=None)
     s = sub.add_parser("assign"); s.add_argument("key"); s.add_argument("name")
     s.add_argument("--lead", help="hand the ticket to this lead (default: you, if you are a lead)")
     s.set_defaults(f=cmd_assign)

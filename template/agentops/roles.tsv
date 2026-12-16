@@ -1,12 +1,14 @@
-# role         model   effort  worktree  window     notes
-# The only place models and efforts are set. agentops/bin/agent reads it.
+# role         model   effort  worktree  runtime  notes
+# The only place models, efforts and runtimes are set. agentops/bin/agent reads it.
 # worktree=yes: the session gets its own git worktree at .worktrees/<name> on branch wt/<name>.
-# window: unused (every session gets its own tmux window named after it); kept for the column layout.
-# Model names are Claude Code aliases (opus, sonnet, haiku) or full model ids.
-lead           opus    medium  no        command    persistent; main checkout; tickets, gates, merges
-cto            opus    high    no        command    architecture and ADRs; start it only when you need it
-qa             opus    medium  no        command    answers questions; read-only except proposed ADRs
-engineer       opus    medium  yes       engineers  one ticket each; very small tickets: --model sonnet --effort high
-ops            opus    medium  yes       engineers  the harness itself: .claude/, agentops/, CLAUDE.md
-debug          opus    medium  no        checks     root causes and fix briefs; changes no code
-scrum-master   sonnet  medium  no        command    matches waiting tickets to free engineers (lead's OK), chases blocked work, stand-up
+# runtime: claude (Claude Code) or codex (OpenAI Codex CLI). One session can differ:
+#   agentops/bin/agent start eng-3 --runtime codex      (Claude and Codex sessions share one team)
+# Model names are Claude Code aliases (opus, sonnet, haiku) or full model ids. A codex session whose
+# model here is a Claude alias uses codex_model from agentops/config (empty: Codex's own default).
+lead           opus    medium  no        claude   persistent; main checkout; tickets, gates, merges
+cto            opus    high    no        claude   architecture and ADRs; start it only when you need it
+qa             opus    medium  no        claude   answers questions; read-only except proposed ADRs
+engineer       opus    medium  yes       claude   one ticket each; very small tickets: --model sonnet --effort high
+ops            opus    medium  yes       claude   the harness itself: .claude/, .codex/, agentops/, CLAUDE.md
+debug          opus    medium  no        claude   root causes and fix briefs; changes no code
+scrum-master   sonnet  medium  no        claude   matches waiting tickets to free engineers (lead's OK), chases blocked work, stand-up

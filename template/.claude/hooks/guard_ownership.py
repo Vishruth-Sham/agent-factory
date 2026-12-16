@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse on Edit|Write|MultiEdit|NotebookEdit: who may edit which path.
+"""PreToolUse on Edit|Write|MultiEdit|NotebookEdit (Claude Code) and apply_patch (Codex): who may
+edit which path. A Codex patch is refused when any file it touches is.
 
 Order of checks:
 1. .env files: denied to everyone.
@@ -17,25 +18,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agentops" / "lib")
 import agentops_common as c  # noqa: E402
 
 
-def decide(decision: str, reason: str) -> None:
+def decide(decision: str, reason: str, data: dict | None = None) -> None:
+    if decision == "deny" and data and c.identity()["runtime"] == "codex":
+        c.turn_add(data.get("session_id", ""), id=data.get("tool_use_id", ""), refused=reason)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                              "permissionDecision": decision,
                                              "permissionDecisionReason": reason}}))
     sys.exit(0)
 
 
-def main() -> None:
-    data = json.load(sys.stdin)
-    tool_input = data.get("tool_input") or {}
-    raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-    if not raw:
-        return
+def check(raw: str, data: dict) -> None:
     path = Path(raw)
     if not path.is_absolute():
         path = Path(data.get("cwd") or os.getcwd()) / path
     path = Path(os.path.normpath(path))
     if path.name == ".env" or path.name.startswith(".env.") and path.name != ".env.example":
-        decide("deny", "Secrets: .env files are never read or edited by Claude sessions (CLAUDE.md rule 3).")
+        decide("deny", "Secrets: .env files are never read or edited by agent sessions (CLAUDE.md rule 3).", data)
     root = c.toplevel(data.get("cwd") or None)
     main = c.main_root()
     try:
@@ -52,10 +50,24 @@ def main() -> None:
     if rel.startswith(".worktrees/"):
         return
     if c.is_protected(rel):
-        decide("deny", f"{rel} is a protected path (agentops/config): never modified (CLAUDE.md rule 2).")
+        decide("deny", f"{rel} is a protected path (agentops/config): never modified (CLAUDE.md rule 2).", data)
     if rel.startswith("agentops/tickets/"):
-        decide("deny", "Tickets change only through agentops/bin/ticket, which records history.")
+        decide("deny", "Tickets change only through agentops/bin/ticket, which records history.", data)
+
+
+def main() -> None:
+    data = json.load(sys.stdin)
+    for raw in c.edited_paths(data.get("tool_name", ""), data.get("tool_input") or {}):
+        check(raw, data)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:  # SystemExit (decide) is not an Exception and passes through
+        # Decision: fail closed on Codex, where a crashed hook lets the edit run. Claude Code keeps
+        # its own deny rules for .env (settings.json), so there a crash stays "no opinion".
+        if os.environ.get("AGENT_RUNTIME") == "codex":
+            decide("deny", f"The edit guard failed ({type(error).__name__}: {error}); refusing instead "
+                           "of letting this edit run unchecked.")
+        raise

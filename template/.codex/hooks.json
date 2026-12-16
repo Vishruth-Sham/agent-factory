@@ -1,0 +1,115 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" session_events.py SessionStart"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" session_events.py UserPromptSubmit"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(apply_patch|Edit|Write)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" guard_ownership.py"
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" guard_bash.py"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" session_events.py PreToolUse"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" session_events.py PermissionRequest"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(apply_patch|Edit|Write)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" post_tool.py check_handoff"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" session_events.py PostToolUse"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" session_events.py Stop"
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" session_events.py Interrupt",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AGENT_RUNTIME=codex \"${AGENTOPS_MAIN:-$(git rev-parse --show-toplevel)}/.claude/hooks/run\" session_events.py SessionEnd",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

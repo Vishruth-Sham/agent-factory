@@ -11,3 +11,17 @@ remote = origin
 # refuses in any diff: vendored code, a supplied spec, fixtures you must not touch.
 # Example: protected = vendor/* third_party/* spec/ORIGINAL.pdf
 protected =
+
+# Codex sessions: roles with runtime codex in roles.tsv, or `agent start <name> --runtime codex`.
+# codex_model: the model they use when roles.tsv names a Claude model; empty = Codex's own default.
+codex_model =
+# Sandbox and approvals for Codex sessions. workspace-write lets a session write its own folder
+# and the main checkout (tickets, handoffs); codex_network = yes lets that sandbox push and use gh.
+codex_sandbox = workspace-write
+codex_approval = on-request
+codex_network = yes
+# Codex runs a project's hooks only once you have reviewed them (/hooks), and again after every
+# change. bypass: sessions started by agentops/bin/agent run them without that review
+# (--dangerously-bypass-hook-trust), so an upgrade never silently turns the guards off.
+# review: you trust them yourself in Codex; until you do, Codex sessions run without guards.
+codex_hook_trust = bypass
