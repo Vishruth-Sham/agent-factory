@@ -1,6 +1,6 @@
 ---
 name: team
-description: Start, resume, stop or check the whole agent team (lead, engineers, qa, cto, ops, debug) in tmux/iTerm. Use when the human says things like "resume", "resume the team", "start everyone", "good morning", "bring everyone back", "shut down", "good night", "stop for the day", "start the cto/qa/ops", "open the team", "who's doing what", "status", or types /team.
+description: Start, resume, stop or check the whole agent team (leads, engineers, scrum master, qa, cto, ops, debug) in tmux/iTerm. Use when the human says things like "resume", "resume the team", "start everyone", "good morning", "bring everyone back", "shut down", "good night", "stop for the day", "start the cto/qa/ops", "open the team", "who's doing what", "status", or types /team.
 ---
 # Team control
 
@@ -25,7 +25,12 @@ Then show `agentops/bin/ticket board` in one line per column that isn't empty.
 Any number of leads can run; each starts and lands its own engineers' tickets, and they message each
 other to coordinate. Give it its first task in its own window. `agentops/bin/status --team` shows the teams.
 
-## "Start <role>" (qa, cto, ops, debug, lead)
+## "Start the scrum master" / "start the assigner"
+`agentops/bin/agent start scrum-master`, then `agentops/bin/agent open`. It matches waiting tickets
+to free engineers after each lead's OK, chases blocked work, and gives the stand-up. One is enough
+for every team.
+
+## "Start <role>" (qa, cto, ops, debug, lead, scrum-master)
 ```
 agentops/bin/agent start <role>
 agentops/bin/agent open

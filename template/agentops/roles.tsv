@@ -9,3 +9,4 @@ qa             opus    medium  no        command    answers questions; read-only
 engineer       opus    medium  yes       engineers  one ticket each; very small tickets: --model sonnet --effort high
 ops            opus    medium  yes       engineers  the harness itself: .claude/, agentops/, CLAUDE.md
 debug          opus    medium  no        checks     root causes and fix briefs; changes no code
+scrum-master   sonnet  medium  no        command    matches waiting tickets to free engineers (lead's OK), chases blocked work, stand-up

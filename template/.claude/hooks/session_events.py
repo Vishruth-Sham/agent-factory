@@ -3,6 +3,7 @@
 
 SessionStart      registry row, live state, banner (role, session id, rules for commit trailers)
 UserPromptSubmit  state=working; for a lead, inject its open problems (status --brief --lead <name>);
+                  for a scrum master, what waits for an engineer and every team's problems;
                   for every registered session, inject shared notes it hasn't seen (agentops/bin/note)
 PreToolUse        last action (every tool call)
 Notification      state=waiting for you
@@ -70,6 +71,9 @@ def banner(ident: dict, sid: str, cwd: str) -> str:
 def team_lines(ident: dict) -> list[str]:
     """Who this session works with: an engineer's lead; a lead's engineers and the other leads."""
     name = ident["name"]
+    if ident["role"] == "scrum-master":
+        return [f"Leads: {', '.join(c.leads()) or 'none yet'}. You propose assignments to a ticket's lead "
+                "and assign only after its OK. `agentops/bin/assign status` shows what waits and who is free."]
     if ident["role"] != "lead":
         lead = c.lead_of(name, ident["ticket"])
         if lead:
@@ -260,6 +264,15 @@ def main() -> None:
                                capture_output=True, text=True)
             if r.stdout.strip():
                 out = "agentops — needs your attention:\n" + r.stdout.strip()
+        if ident["role"] == "scrum-master":
+            bins = PROJECT / "agentops" / "bin"
+            parts = []
+            for title, cmd in (("waiting for an engineer", [bins / "assign", "status", "--brief"]),
+                               ("problems across the teams", [bins / "status", "--brief"])):
+                r = subprocess.run([sys.executable, str(cmd[0]), *cmd[1:]], capture_output=True, text=True)
+                if r.stdout.strip():
+                    parts.append(f"agentops — {title}:\n" + r.stdout.strip())
+            out = "\n\n".join(parts)
         if ident["name"]:
             notes = c.unread_notes(ident["name"], sid)
             if notes:

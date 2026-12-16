@@ -14,6 +14,7 @@ Models and efforts are set only in `roles.tsv`. Role prompts are in `.claude/age
 | `eng-<area>` | Opus · medium; Sonnet · high for very small tickets | One ticket | `.worktrees/<name>`, branch `wt/<name>` |
 | `ops` | Opus · medium | This tooling | own worktree |
 | `debug` | Opus · medium | Root cause and fix brief | main checkout |
+| `scrum-master` | Sonnet · medium | Matches waiting tickets to free engineers (lead's OK), chases blocked work, stand-up | main checkout |
 | `reviewer` | Opus · high (subagent of the lead, skill `integrate`) | Reviews a handoff | n/a |
 
 Add a role: a line in `roles.tsv` and a prompt in `.claude/agents/<role>.md`. Any role can have many
@@ -36,6 +37,9 @@ lead-api ── eng-auth, eng-billing
 - Each lead's per-turn "needs your attention" block covers its own team and tickets, plus anything
   no lead owns. A lead lands only its own tickets, and real `land` runs take turns.
 - Leads talk to each other with `SendMessage`; their banners list the other leads.
+- **Scrum master** (`agent start scrum-master`, optional): `bin/assign status` lists waiting tickets
+  and each team's free and busy engineers. It proposes a match to the ticket's lead, and after the
+  lead's OK runs `ticket assign` and messages the engineer. It never starts sessions or lands.
 - **Shared notes** (`bin/note add "…"`, `note list`, `note unread`; stored in `notes.md`): findings
   for everyone. Each session sees notes it hasn't read at its next turn. Information only: work
   moves through tickets and leads.

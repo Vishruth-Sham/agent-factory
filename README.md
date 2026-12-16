@@ -1,7 +1,8 @@
 # agent-factory
 
 A software factory for Claude Code: teams of Claude Code sessions (any number of leads, each with
-its own engineers, plus a CTO, QA, ops and debug on demand) that work a ticket board in parallel, each in its own git worktree and tmux
+its own engineers, a scrum master who routes work to free engineers, plus a CTO, QA, ops and debug
+on demand) that work a ticket board in parallel, each in its own git worktree and tmux
 window, with guard hooks, provenance on every commit, and one human approval per merged ticket.
 
 You install it into any git repository. It adds files under `.claude/`, `agentops/` and `scripts/`
@@ -20,6 +21,7 @@ and touches nothing in your product code. Everything is plain Python 3 standard 
           └──────────┬───────────────────┘
         shared notes (agentops/bin/note): findings for everyone, never instructions
 
+   scrum-master: "AF-7 is waiting, eng-cart is free. OK, lead-web?" → assigns after the OK
    on demand: cto (ADRs) · qa (questions) · debug (root causes) · ops (the harness itself)
    agentops/tickets/ · handoffs/ · notes.md · worklog/ · conversations/ · sessions.tsv · reports/
 ```
@@ -30,6 +32,7 @@ and touches nothing in your product code. Everything is plain Python 3 standard 
 |---|---|
 | **Roles** (`.claude/agents/`, `agentops/roles.tsv`) | Prompts and model/effort per role: `lead`, `cto`, `qa`, `engineer`, `ops`, `debug`, plus a `reviewer` subagent. Any role can run many sessions (`lead-web`, `lead-api`) |
 | **Teams** | Each engineer reports to one lead (recorded at start, shown in its banner and the dashboard); tickets carry their lead; leads message each other to coordinate and land only their own tickets. `status --team` shows the tree |
+| **Scrum master** (`agentops/bin/assign`) | An optional role that finds waiting tickets and free engineers, proposes each match to the ticket's lead, assigns after the lead's OK, chases blocked work and gives the stand-up |
 | **Shared notes** (`agentops/bin/note`) | Any session posts a finding; every other session sees new notes at its next turn. Information, never instructions |
 | **Session launcher** (`agentops/bin/agent`) | Starts and resumes named sessions in one tmux session, one window each; engineers get their own worktree and branch. `up` / `down` bring the whole team back or park it |
 | **Ticket tracker** (`agentops/bin/ticket`) | Jira-style tickets as markdown files: types, statuses with allowed transitions, links, comments, history, board. `done` requires the fix commit on main and its verify command passing |
@@ -94,6 +97,8 @@ Useful commands (all under `agentops/bin/`):
 ```bash
 agent up --open            # morning: the leads + everyone with active work, dashboard, needs-me window
 agent start lead-api       # a second lead with its own team; leads message each other to coordinate
+agent start scrum-master   # routes waiting tickets to free engineers, with each lead's OK
+assign status              # what waits for an engineer, and who is free on each team
 agent start cto            # on-demand roles: cto, qa, debug, ops
 agent resume eng-export    # same conversation, same worktree
 agent down --checkpoint    # ask every session to note where it stopped; then `agent down`

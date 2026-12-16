@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""What the assigner works from: tickets waiting for someone, and who is free to take them.
+
+  assign status            open tickets with no assignee (by lead), and each lead's engineers: free or busy
+  assign status --brief    only what needs a decision now (used by the assigner's per-turn hook)
+
+Read-only. The assigner proposes a match to the ticket's lead, and only after the lead's OK runs
+`agentops/bin/ticket assign <key> <engineer> --lead <lead>` and tells the engineer.
+
+An engineer is **free** when its session is running and idle (not ended or crashed) and none of its
+tickets is in progress, blocked or in review.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import agentops_common as c  # noqa: E402
+
+BUSY = {"in-progress", "blocked", "in-review"}
+WAITING = {"todo", "backlog"}
+
+
+def engineers() -> list[dict]:
+    """The latest registry row of every engineer, with its live state and its open tickets."""
+    latest: dict[str, dict] = {}
+    for row in c.read_registry():
+        if row.get("name") and (row.get("role") == "engineer" or c.infer_role(row["name"]) == "engineer"):
+            latest[row["name"]] = row
+    tickets = c.all_tickets()
+    out = []
+    for name, row in latest.items():
+        st = c.read_state(row.get("session_id", ""))
+        state = st.get("state", "unknown")
+        if state != "ended" and st.get("pid") and not c.pid_alive(st["pid"]):
+            state = "crashed"
+        busy = [t["key"] for t in tickets if t.get("assignee") == name and t.get("status") in BUSY]
+        lead = row.get("lead") or next((t.get("lead", "") for t in tickets if t.get("assignee") == name
+                                        and t.get("lead")), "")
+        free = state in ("idle", "starting") and not busy
+        out.append({"name": name, "lead": lead, "state": state, "busy": busy, "free": free,
+                    "since": st.get("since", "")})
+    return out
+
+
+def waiting_tickets() -> list[dict]:
+    order = {"blocker": 0, "high": 1, "medium": 2, "low": 3}
+    rows = [t for t in c.all_tickets()
+            if t.get("type") != "epic" and t.get("status") in WAITING and not t.get("assignee")]
+    return sorted(rows, key=lambda t: (order.get(t.get("priority", ""), 9), t["key"]))
+
+
+def status_text() -> str:
+    tickets, engs = waiting_tickets(), engineers()
+    leads = list(dict.fromkeys([*c.leads(), *(t.get("lead", "") for t in tickets), *(e["lead"] for e in engs)]))
+    lines = []
+    for lead in leads:
+        mine = [t for t in tickets if t.get("lead", "") == lead]
+        team = [e for e in engs if e["lead"] == lead]
+        if not mine and not team:
+            continue
+        lines.append(f"{lead or '(no lead)'}")
+        for t in mine:
+            lines.append(f"  waiting  {t['key']:9} {t.get('priority', ''):8} {t.get('title', '')}")
+        for e in team:
+            what = "FREE" if e["free"] else ", ".join(e["busy"]) or e["state"]
+            lines.append(f"  eng      {e['name']:16} {what}")
+        if mine and not any(e["free"] for e in team):
+            lines.append("  → no free engineer: ask this lead to start one or to wait")
+    return "\n".join(lines) or "nothing waiting, nobody free"
+
+
+def brief_text() -> str:
+    tickets, engs = waiting_tickets(), engineers()
+    out = []
+    for t in tickets:
+        lead = t.get("lead", "")
+        free = [e["name"] for e in engs if e["free"] and e["lead"] == lead]
+        if not lead:
+            out.append(f"{t['key']} has no lead: ask the leads who takes it ({t.get('title', '')})")
+        elif free:
+            out.append(f"{t['key']} ({lead}) could go to: {', '.join(free)} — propose it to {lead}")
+        else:
+            out.append(f"{t['key']} ({lead}): no free engineer on that team — ask {lead}")
+    return "\n".join(out)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="assign", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("status"); s.add_argument("--brief", action="store_true")
+    a = p.parse_args()
+    print(brief_text() if a.brief else status_text())
+
+
+if __name__ == "__main__":
+    main()

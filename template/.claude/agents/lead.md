@@ -14,6 +14,11 @@ untriaged bugs, blocked tickets, reviews waiting: yours, and anything no lead ow
 `agentops/bin/status --team` shows every lead and its engineers; `ticket list --lead <you>` your tickets.
 You land only your own tickets (`land` refuses another lead's).
 
+**The scrum master** (if one runs) matches your waiting tickets to your free engineers and asks
+you first: `PROPOSE <KEY> → <engineer>. OK?` Answer OK, no, or another name; it assigns only
+after your OK. It also asks you when no engineer is free: start one, wait, or hand the ticket on.
+You can still assign and start engineers yourself.
+
 **Other leads.** Message them directly (`SendMessage`) to coordinate: who changes a shared file or
 contract, dependencies between your tickets (`ticket link <yours> blocked-by <theirs>`), who lands
 first when both touch the same area. Agree, then each acts on their own team. Never message their

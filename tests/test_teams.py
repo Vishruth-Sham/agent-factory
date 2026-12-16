@@ -68,12 +68,13 @@ class Project(unittest.TestCase):
 
 
 class RoleNames(unittest.TestCase):
-    ROLES = {"lead": {}, "engineer": {}, "qa": {}, "cto": {}}
+    ROLES = {"lead": {}, "engineer": {}, "qa": {}, "cto": {}, "scrum-master": {}}
 
     def test_any_role_can_have_many_sessions(self):
         agent = load("agent")
         for name, role in [("lead", "lead"), ("lead-web", "lead"), ("lead2", "lead"), ("lead-api.v2", "lead"),
-                           ("eng-api", "engineer"), ("qa-2", "qa"), ("cto-infra", "cto")]:
+                           ("eng-api", "engineer"), ("qa-2", "qa"), ("cto-infra", "cto"),
+                           ("scrum-master", "scrum-master"), ("scrum-master-2", "scrum-master")]:
             self.assertEqual(agent.c.infer_role(name, self.ROLES), role, name)
 
     def test_unknown_names_have_no_role(self):
@@ -140,6 +141,44 @@ class LeadsAndEngineers(Project):
         r = self.run_bin("land", key, "--dry-run", who=("lead-web", "lead"), ok=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("led by lead-api", r.stderr)
+
+
+class ScrumMaster(Project):
+    def finish(self, name):
+        payload = {"session_id": f"{name}-0000-0000", "cwd": str(self.main), "transcript_path": ""}
+        subprocess.run([sys.executable, str(HOOKS / "session_events.py"), "Stop"], input=json.dumps(payload),
+                       capture_output=True, text=True, env=self.env(name, "engineer"), check=True)
+
+    def test_status_matches_waiting_tickets_with_free_engineers_on_the_same_team(self):
+        self.start("lead-web", "lead")
+        self.start("eng-cart", "engineer", lead="lead-web")
+        self.start("eng-auth", "engineer", lead="lead-api")
+        self.finish("eng-cart")
+        self.finish("eng-auth")
+        busy = self.run_bin("ticket", "new", "--title", "auth work", "--lead", "lead-api").stdout.split()[0]
+        self.run_bin("ticket", "assign", busy, "eng-auth", "--lead", "lead-api")
+        self.run_bin("ticket", "move", busy, "in-progress")
+        waiting = self.run_bin("ticket", "new", "--title", "cart work", "--lead", "lead-web").stdout.split()[0]
+        api = self.run_bin("ticket", "new", "--title", "api work", "--lead", "lead-api").stdout.split()[0]
+        orphan = self.run_bin("ticket", "new", "--title", "orphan work").stdout.split()[0]
+        brief = self.run_bin("assign", "status", "--brief").stdout
+        self.assertIn(f"{waiting} (lead-web) could go to: eng-cart — propose it to lead-web", brief)
+        self.assertIn(f"{api} (lead-api): no free engineer on that team — ask lead-api", brief)
+        self.assertIn(f"{orphan} has no lead", brief)
+        board = self.run_bin("assign", "status").stdout
+        self.assertIn("eng-cart         FREE", board)
+        self.assertIn(f"eng-auth         {busy}", board)
+
+    def test_the_scrum_master_gets_the_assignment_brief_each_turn(self):
+        self.run_bin("ticket", "new", "--title", "cart work", "--lead", "lead-web")
+        banner = self.start("scrum-master", "scrum-master")
+        self.assertIn("assign only after its OK", banner)
+        self.assertIn("waiting for an engineer", self.prompt("scrum-master", "scrum-master"))
+
+    def test_only_a_lead_lands(self):
+        key = self.run_bin("ticket", "new", "--title", "x", "--lead", "lead-web").stdout.split()[0]
+        r = self.run_bin("land", key, "--dry-run", who=("scrum-master", "scrum-master"), ok=False)
+        self.assertIn("only a lead lands", r.stderr)
 
 
 class SharedNotes(Project):

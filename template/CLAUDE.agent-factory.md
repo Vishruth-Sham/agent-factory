@@ -28,6 +28,7 @@ session id. Roles (models and efforts are set in `agentops/roles.tsv`):
 | `cto` | Architecture, trade-offs, ADRs, contracts. Only when the human calls it | docs/architecture, decisions, contracts |
 | `eng-<area>` | Implements one ticket in its own worktree, hands off to its lead | its ticket's area |
 | `ops` | The harness itself: `.claude/`, `agentops/`, `scripts/`, this file | those |
+| `scrum-master` | Matches waiting tickets to free engineers after the lead's OK, chases blocked work, stand-up | tickets' assignee (through `ticket assign`) |
 | `qa` | Answers the human's questions | proposed ADRs only |
 | `debug` | Finds root causes, writes fix briefs | nothing |
 
@@ -41,6 +42,9 @@ Any role can have many sessions: name them `<role>` or `<role>-<area>` (`lead-we
 - **Leads coordinate with each other directly** (`SendMessage`): shared files and contracts,
   dependencies between their tickets, the order they land in. A lead gives work only to its own
   engineers, and lands only its own tickets (`land` refuses another lead's; real runs take turns).
+- **The scrum master assigns only with the lead's OK.** It proposes `<KEY> → <engineer>` to the
+  ticket's lead, assigns after the OK, and tells the engineer. An engineer takes a new ticket only
+  when the ticket file shows it as assignee under its own lead.
 - **Engineers share information, never direct each other.** A finding goes in the shared notes
   (`agentops/bin/note add "…"`; every session sees new notes at its next turn); a bug outside your
   area is a ticket (skill `file-bug`). You may message another engineer with information or a

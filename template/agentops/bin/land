@@ -183,6 +183,8 @@ def main() -> int:
     if not ticket:
         c.fail(f"no ticket {a.key}")
     me = c.identity()
+    if me["name"] and me["role"] != "lead":
+        c.fail(f"only a lead lands tickets (you are {me['role'] or 'unregistered'}): hand it to {ticket.get('lead') or 'a lead'}")
     if me["role"] == "lead" and ticket.get("lead") not in ("", me["name"]):
         c.fail(f"{ticket['key']} is led by {ticket['lead']}: they review and land it. "
                "Message them if it blocks you.")
