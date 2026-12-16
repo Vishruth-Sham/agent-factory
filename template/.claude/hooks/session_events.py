@@ -74,7 +74,6 @@ IMPORTANT_BASH = [
     (r"agentops/bin/ticket\s+(new|move|assign|link|comment)\b", "ticket"),
     (r"agentops/bin/agent\s+(start|resume|up|down)\b", "session"),
     (r"scripts/verify\b", "test"),
-    (r"\bdocker(-compose|\s+compose)?\b", "docker"),
 ]
 
 

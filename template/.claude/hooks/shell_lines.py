@@ -28,10 +28,9 @@ HIDDEN = dict(zip("*?[{$", "\ue001\ue002\ue003\ue004\ue005"))
 SHOWN = str.maketrans({v: k for k, v in HIDDEN.items()})
 READERS = {"cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ls", "wc", "diff",
            "cmp", "stat", "file", "shasum", "sha256sum", "md5", "du", "tree", "cd", "pwd", "echo",
-           "printf", "true", "test", "[", "jq", "find", "sed", "git", "docker", "docker-compose"}
+           "printf", "true", "test", "[", "jq", "find", "sed", "git"}
 GIT_READS = {"log", "diff", "show", "status", "blame", "grep", "ls-files", "rev-parse", "cat-file",
              "shortlog", "add", "commit"}
-COMPOSE_READS = {"ps", "logs", "config", "images", "top", "port"}
 FIND_ACTS = ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls")
 
 
@@ -184,16 +183,8 @@ def git_reads(args: list[str]) -> bool:
         a.startswith(("--output", "-O", "--open", "--ext-diff", "--textconv")) for a in args)
 
 
-def compose_reads(args: list[str]) -> bool:
-    while args and args[0].startswith("-"):
-        args = args[2 if args[0] in ("-f", "--file", "-p", "--project-name", "--project-directory") else 1:]
-    return bool(args) and args[0] in COMPOSE_READS and "-o" not in args and "--output" not in args
-
-
 CHECKS = {
     "git": git_reads,
-    "docker": lambda a: a[:1] == ["compose"] and compose_reads(a[1:]),
-    "docker-compose": compose_reads,
     "find": lambda a: not any(w in FIND_ACTS for w in a),
     "rg": lambda a: not any(w.startswith(("--pre", "--hostname-bin")) for w in a),
     "tree": lambda a: "-o" not in a,

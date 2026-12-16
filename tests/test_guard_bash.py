@@ -50,7 +50,7 @@ class GuardBash(unittest.TestCase):
 
     def test_local_destructive_commands_are_left_to_the_agent(self):
         self.expect("allow", "rm -rf build", "git reset --hard HEAD~1", "git clean -fd", "git branch -D x",
-                    "git worktree remove y", "docker compose down -v",
+                    "git worktree remove y",
                     "sed -i s/a/b/ .claude/hooks/guard_bash.py")
 
     def test_rm_rf_does_not_ask(self):
