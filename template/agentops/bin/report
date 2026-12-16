@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Generated stand-up report: agentops/reports/YYYY-MM-DD.md (default: today).
+
+  report [--date YYYY-MM-DD] [--print]
+
+Built only from files (tickets, sessions.tsv, test-output/), so every number in it can be checked.
+The lead adds a short narrative under "Notes" by hand; nothing else is hand-written.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import agentops_common as c  # noqa: E402
+
+COUNT_RE = re.compile(r"(\d+)\s+(passed|failed|skipped|error|errors)")
+
+
+def history_on(t: dict, day: str) -> list[str]:
+    body = t.get("_body", "")
+    if "## History" not in body:
+        return []
+    return [l[2:] for l in body.split("## History", 1)[1].splitlines()
+            if l.startswith("- ") and l[2:12] == day]
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="report")
+    p.add_argument("--date", default=dt.date.today().isoformat())
+    p.add_argument("--print", action="store_true")
+    a = p.parse_args()
+    day = a.date
+    tickets = [t for t in c.all_tickets() if t.get("type") != "epic"]
+    out = [f"# Stand-up — {day}", f"_Generated {c.now()} by agentops/bin/report._", ""]
+
+    out.append("## Tickets")
+    for status in ["done", "in-review", "in-progress", "blocked", "todo", "backlog", "wontfix"]:
+        items = [t for t in tickets if t.get("status") == status]
+        if items:
+            out.append(f"**{status}** ({len(items)})")
+            out += [f"- {t['key']} · {t.get('title','')} · {t.get('assignee') or 'unassigned'}" for t in items]
+    out.append("")
+
+    out.append("## Changes today")
+    changes = [(t["key"], h) for t in tickets for h in history_on(t, day)]
+    out += [f"- {k}: {h}" for k, h in sorted(changes, key=lambda x: x[1])] or ["- none"]
+    out.append("")
+
+    bugs_opened = [t for t in tickets if t.get("type") == "bug" and t.get("created", "")[:10] == day]
+    bugs_closed = [t for t in tickets if t.get("type") == "bug" and t.get("status") == "done"
+                   and any("→ done" in h for h in history_on(t, day))]
+    out.append(f"## Bugs\n- opened today: {len(bugs_opened)}\n- closed today: {len(bugs_closed)}\n")
+
+    out.append("## Sessions today")
+    rows = [r for r in c.read_registry() if r.get("started_at", "")[:10] == day]
+    if rows:
+        for r in rows:
+            st = c.read_state(r["session_id"]).get("state", "?")
+            ended = c.session_end(r)
+            out.append(f"- {r.get('started_at','')[11:16]} {r.get('name') or '(unnamed)'} "
+                       f"[{r.get('role','')}, {r.get('model','')}] {r.get('source','')} → {ended[11:16] if ended[:1].isdigit() else ended}")
+    else:
+        out.append("- none")
+    out.append("")
+
+    out.append("## Test runs today (from test-output/)")
+    runs = sorted((c.main_root() / "test-output").glob(f"{day}*"))
+    if runs:
+        for f in runs:
+            text = f.read_text(errors="replace")
+            counts = ", ".join(f"{n} {w}" for n, w in COUNT_RE.findall(text)[-4:]) or "no counts found"
+            out.append(f"- {f.name}: {counts}")
+    else:
+        out.append("- none")
+    out += ["", "## Notes (lead)", "", ""]
+
+    text = "\n".join(out)
+    path = c.agentops_dir() / "reports" / f"{day}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and "## Notes (lead)" in path.read_text():
+        notes = path.read_text().split("## Notes (lead)", 1)[1]
+        text = text.split("## Notes (lead)")[0] + "## Notes (lead)" + notes
+    path.write_text(text)
+    if a.print:
+        print(text)
+    print(f"report: {path}")
+
+
+if __name__ == "__main__":
+    main()

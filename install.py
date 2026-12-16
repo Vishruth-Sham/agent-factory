@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Install agent-factory into a git repository, or upgrade an earlier install.
+
+  ./install.py <repo> [--prefix KEY] [--protected "glob glob"] [--upgrade] [--dry-run]
+
+Install copies template/ into the repo and never overwrites a file that is already there.
+--upgrade overwrites only the harness's code (hooks, agentops/bin, agentops/lib, scripts/verify,
+scripts/secret-scan, role prompts and skills); your settings, roles, tickets and records are kept.
+
+Existing files are merged, not replaced:
+- .claude/settings.json: agent-factory's hooks and deny rules are added next to yours.
+- CLAUDE.md: the rules go in CLAUDE.agent-factory.md, and CLAUDE.md gets an `@CLAUDE.agent-factory.md`
+  import line (Claude Code reads imported files as part of CLAUDE.md).
+- .gitignore: the lines agent-factory needs are appended.
+
+Standard library only (Python 3.10+).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TEMPLATE = HERE / "template"
+RULES = "CLAUDE.agent-factory.md"
+IMPORT_LINE = f"@{RULES}"
+MERGED = {".claude/settings.json", "CLAUDE.md", RULES}
+# Code that --upgrade replaces. Everything else under template/ is the project's own once installed.
+CODE = (".claude/hooks/", ".claude/agents/", ".claude/skills/", "agentops/bin/", "agentops/lib/",
+        "agentops/README.md", "scripts/verify", "scripts/secret-scan", RULES)
+GITIGNORE = ["# agent-factory", ".env", "**/.env", "!.env.example", "agentops/state/", ".worktrees/",
+             "claude-code-transcripts/", "__pycache__/"]
+EXECUTABLE = ("scripts/verify", "scripts/secret-scan", ".claude/hooks/run")
+
+
+def template_files() -> list[str]:
+    out = []
+    for path in sorted(TEMPLATE.rglob("*")):
+        rel = path.relative_to(TEMPLATE).as_posix()
+        if path.is_file() and "__pycache__" not in rel and not rel.endswith(".pyc"):
+            out.append(rel)
+    return out
+
+
+def is_code(rel: str) -> bool:
+    return rel.startswith(CODE) or rel in CODE
+
+
+def copy(rel: str, target: Path, dry: bool, log: list[str], why: str) -> None:
+    log.append(f"{why:9} {rel}")
+    if dry:
+        return
+    dest = target / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(TEMPLATE / rel, dest)
+    if rel.startswith("agentops/bin/") or rel in EXECUTABLE:
+        dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def merge_settings(target: Path, dry: bool, log: list[str]) -> None:
+    """Add the template's hooks and deny rules to an existing settings.json; keep everything else."""
+    ours = json.loads((TEMPLATE / ".claude/settings.json").read_text())
+    path = target / ".claude/settings.json"
+    if not path.exists():
+        return copy(".claude/settings.json", target, dry, log, "add")
+    theirs = json.loads(path.read_text())
+    before = json.dumps(theirs, sort_keys=True)
+    deny = theirs.setdefault("permissions", {}).setdefault("deny", [])
+    deny += [rule for rule in ours["permissions"]["deny"] if rule not in deny]
+    hooks = theirs.setdefault("hooks", {})
+    for event, groups in ours["hooks"].items():
+        have = hooks.setdefault(event, [])
+        for group in groups:
+            if group not in have:
+                have.append(group)
+    for key, value in ours.items():
+        theirs.setdefault(key, value)
+    if json.dumps(theirs, sort_keys=True) == before:
+        return
+    log.append(f"{'merge':9} .claude/settings.json")
+    if not dry:
+        path.write_text(json.dumps(theirs, indent=2) + "\n")
+
+
+def merge_claude_md(target: Path, upgrade: bool, dry: bool, log: list[str]) -> None:
+    rules = target / RULES
+    if not rules.exists() or upgrade:
+        copy(RULES, target, dry, log, "upgrade" if rules.exists() else "add")
+    path = target / "CLAUDE.md"
+    text = path.read_text() if path.exists() else ""
+    if IMPORT_LINE in text:
+        return
+    log.append(f"{'merge' if text else 'add':9} CLAUDE.md (imports {RULES})")
+    if not dry:
+        path.write_text((text.rstrip() + "\n\n" if text else "") + IMPORT_LINE + "\n")
+
+
+def merge_gitignore(target: Path, dry: bool, log: list[str]) -> None:
+    path = target / ".gitignore"
+    have = path.read_text().splitlines() if path.exists() else []
+    missing = [line for line in GITIGNORE if line not in have]
+    if missing == ["# agent-factory"] or not missing:
+        return
+    log.append(f"{'merge':9} .gitignore (+{len(missing)} lines)")
+    if not dry:
+        path.write_text("\n".join(have + ([""] if have else []) + missing) + "\n")
+
+
+def set_config(target: Path, prefix: str | None, protected: str | None, dry: bool, log: list[str]) -> None:
+    path = target / "agentops/config"
+    if dry or not path.exists():
+        return
+    text = path.read_text()
+    if prefix:
+        text = re.sub(r"(?m)^ticket_prefix\s*=.*$", f"ticket_prefix = {prefix.upper()}", text)
+        log.append(f"{'config':9} ticket_prefix = {prefix.upper()}")
+    if protected is not None:
+        text = re.sub(r"(?m)^protected\s*=.*$", f"protected = {protected}", text)
+        log.append(f"{'config':9} protected = {protected}")
+    path.write_text(text)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("repo", help="path to the git repository to install into")
+    p.add_argument("--prefix", help="ticket key prefix, e.g. WEB (default AF)")
+    p.add_argument("--protected", help='space-separated path globs no session may edit, e.g. "vendor/*"')
+    p.add_argument("--upgrade", action="store_true", help="overwrite the harness's code with this version")
+    p.add_argument("--dry-run", action="store_true", help="list what would change; change nothing")
+    a = p.parse_args()
+    if a.prefix and not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,9}", a.prefix):
+        p.error("--prefix: letters and digits, starting with a letter, at most 10")
+    target = Path(a.repo).expanduser().resolve()
+    top = subprocess.run(["git", "-C", str(target), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    if top.returncode != 0:
+        p.error(f"{target} is not a git repository (run `git init` there first)")
+    target = Path(top.stdout.strip())
+    log: list[str] = []
+    for rel in template_files():
+        if rel in MERGED:
+            continue
+        exists = (target / rel).exists()
+        if not exists:
+            copy(rel, target, a.dry_run, log, "add")
+        elif a.upgrade and is_code(rel):
+            copy(rel, target, a.dry_run, log, "upgrade")
+    merge_settings(target, a.dry_run, log)
+    merge_claude_md(target, a.upgrade, a.dry_run, log)
+    merge_gitignore(target, a.dry_run, log)
+    set_config(target, a.prefix, a.protected, a.dry_run, log)
+    print("\n".join(log) if log else "nothing to do: already installed (use --upgrade for a newer version)")
+    if not a.dry_run and log:
+        print(f"\nagent-factory installed in {target}.")
+        print("Next: fill in 'The project' in CLAUDE.agent-factory.md, review agentops/config, commit,")
+        print("then run  agentops/bin/agent up --open  (or say 'resume' to Claude in that repo).")
+    missing = [tool for tool in ("git", "tmux", "claude", "gh") if shutil.which(tool) is None]
+    if missing:
+        print(f"\nnote: not on PATH here: {', '.join(missing)} (see the README's requirements)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Start, resume and lay out Claude Code sessions in one tmux session called `agents`.
+
+  agent start <name> [--role R] [--ticket AF-N] [--effort E] [--model M] [--prompt "…"]
+  agent resume <name>            reopen a session by name, in its own folder, same pane if it exists
+  agent up [--open]              morning: resume lead, active tickets' sessions and any left open; --open: iTerm
+  agent down [--checkpoint]      night: optional checkpoint prompt, back up transcripts, report, detach
+  agent list                     sessions from the registry with their live state
+  agent open                     open an iTerm window attached to the team
+  agent attach [--plain]         attach; in iTerm each tmux window opens as an iTerm tab (-CC)
+
+Models and efforts come from agentops/roles.tsv. Roles marked worktree=yes in roles.tsv (engineers, ops) get their
+own git worktree at .worktrees/<name> on branch wt/<name>.
+
+Layout: one tmux session `agents`, one window per session, named after it (no splits):
+  0 dashboard   the live view (agentops/bin/status --watch)
+  needs-me      only the sessions waiting on you (status --needs-me --watch); `agent up` adds it
+  lead, cto, qa, eng-api, ops …   each in its own window
+In iTerm (`attach`, `open`) every window is its own tab, titled with the session's name.
+Switch windows with Ctrl-b <number>, or click the names in the status bar (mouse is on).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import agentops_common as c  # noqa: E402
+
+TMUX = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
+CLAUDE = shutil.which("claude") or "claude"
+SESSION = os.environ.get("AGENTOPS_TMUX_SESSION", "agents")
+
+
+def tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run([TMUX, *args], capture_output=True, text=True, check=check)
+
+
+def roles() -> dict:
+    out = {}
+    for line in (c.main_root() / "agentops" / "roles.tsv").read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        out[parts[0]] = {"model": parts[1], "effort": parts[2], "worktree": parts[3] == "yes",
+                         "window": parts[4] if len(parts) > 4 else ""}  # unused: one window each
+    return out
+
+
+def role_for(name: str, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    if name in roles():
+        return name
+    if name.startswith("eng-"):
+        return "engineer"
+    c.fail(f"can't infer a role for {name}; pass --role")
+
+
+def ensure_worktree(name: str) -> Path:
+    root = c.main_root()
+    path = root / ".worktrees" / name
+    if path.exists():
+        return path
+    if not c.git("rev-parse", "HEAD", cwd=root):
+        c.fail("the repository has no commits yet; make the first commit before starting engineers")
+    branch = f"wt/{name}"
+    exists = c.git("rev-parse", "--verify", branch, cwd=root)
+    args = ["worktree", "add", str(path), branch] if exists else ["worktree", "add", "-b", branch, str(path), "HEAD"]
+    proc = c.run(["git", *args], cwd=root)
+    if proc.returncode != 0:
+        c.fail(f"git worktree add failed: {proc.stderr.strip()}")
+    return path
+
+
+def session_exists() -> bool:
+    return tmux("has-session", "-t", SESSION).returncode == 0
+
+
+def style_session() -> None:
+    for opt, val in [
+        ("pane-border-status", "top"),
+        ("pane-border-format",
+         " #[bold]#{?@name,#{@name},shell}#[default]#{?@ticket, · #{@ticket},}#{?@status, · #{@status},} "),
+        ("mouse", "on"),
+        ("remain-on-exit", "on"),
+        ("status-left", f"[{SESSION}] "),
+        ("status-left-length", "20"),
+        ("renumber-windows", "off"),
+    ]:
+        tmux("set", "-t", SESSION, opt, val)
+    tmux("set", "-s", "focus-events", "on")  # Claude Code asks for it (server-wide, harmless)
+
+
+def panes() -> list[dict]:
+    proc = tmux("list-panes", "-s", "-t", SESSION, "-F", "#{pane_id}\t#{window_name}\t#{@name}\t#{pane_dead}")
+    out = []
+    for line in proc.stdout.splitlines():
+        pid, win, name, dead = (line.split("\t") + ["", "", "", ""])[:4]
+        out.append({"id": pid, "window": win, "name": name, "dead": dead == "1"})
+    return out
+
+
+def pane_for(name: str) -> dict | None:
+    for p in panes():
+        if p["name"] == name:
+            return p
+    return None
+
+
+def dashboard_cmd() -> str:
+    return f"{shlex.quote(str(c.main_root() / 'agentops' / 'bin' / 'status'))} --watch"
+
+
+def ensure_session() -> None:
+    """The session always starts with window 0 = dashboard."""
+    if session_exists():
+        if not pane_for("dashboard"):
+            proc = tmux("new-window", "-d", "-t", f"{SESSION}:0", "-n", "dashboard", "-c", str(c.main_root()),
+                        "-P", "-F", "#{pane_id}", dashboard_cmd())
+            if proc.returncode != 0:  # window 0 taken: append instead
+                proc = tmux("new-window", "-d", "-t", SESSION, "-n", "dashboard", "-c", str(c.main_root()),
+                            "-P", "-F", "#{pane_id}", dashboard_cmd())
+            tmux("set", "-p", "-t", proc.stdout.strip(), "@name", "dashboard")
+            pin_name(proc.stdout.strip(), "dashboard")
+        return
+    proc = tmux("new-session", "-d", "-s", SESSION, "-n", "dashboard", "-x", "240", "-y", "60",
+                "-c", str(c.main_root()), "-P", "-F", "#{pane_id}", dashboard_cmd())
+    style_session()
+    tmux("set", "-p", "-t", proc.stdout.strip(), "@name", "dashboard")
+    pin_name(proc.stdout.strip(), "dashboard")
+
+
+def ensure_dashboard() -> None:
+    ensure_session()
+    p = pane_for("dashboard")
+    if p:
+        pin_name(p["id"], "dashboard")
+    ensure_needs_me()
+
+
+def ensure_needs_me() -> None:
+    """Window `needs-me`: only the sessions waiting on the human."""
+    if pane_for("needs-me"):
+        return
+    cmd = f"{shlex.quote(str(c.main_root() / 'agentops' / 'bin' / 'status'))} --needs-me --watch"
+    proc = tmux("new-window", "-d", "-t", SESSION, "-n", "needs-me", "-c", str(c.main_root()),
+                "-P", "-F", "#{pane_id}", cmd)
+    tmux("set", "-p", "-t", proc.stdout.strip(), "@name", "needs-me")
+    pin_name(proc.stdout.strip(), "needs-me")
+
+
+def pin_name(pane_id: str, name: str) -> None:
+    """Window name and pane title = the session's name, and nothing may change them: tmux's
+    automatic-rename (which made windows read "2.1.337", the running program) is off, and so is
+    the title Claude Code sets with escape codes. iTerm's tab title follows these."""
+    tmux("rename-window", "-t", pane_id, name)
+    tmux("set", "-w", "-t", pane_id, "automatic-rename", "off")
+    tmux("set", "-w", "-t", pane_id, "allow-rename", "off")
+    tmux("set", "-p", "-t", pane_id, "allow-set-title", "off")
+    tmux("select-pane", "-t", pane_id, "-T", name)
+
+
+def new_pane(name: str, cwd: Path, command: str, window: str) -> str:
+    """Create a new window, named after the session, running `command`; returns its pane id.
+    One window per session (each is its own iTerm tab); `window` from roles.tsv is ignored."""
+    ensure_session()
+    proc = tmux("new-window", "-d", "-t", SESSION, "-n", name, "-c", str(cwd),
+                "-P", "-F", "#{pane_id}", command)
+    pid = proc.stdout.strip()
+    tmux("set", "-p", "-t", pid, "@name", name)
+    pin_name(pid, name)
+    return pid
+
+
+def launch_command(name: str, role: str, cwd: Path, ticket: str, model: str, effort: str,
+                   resume_id: str | None, prompt: str | None) -> str:
+    env = {
+        "AGENT_NAME": name, "AGENT_ROLE": role, "AGENT_TICKET": ticket or "",
+        "AGENT_MODEL": model, "AGENT_EFFORT": effort, "AGENTOPS_MAIN": str(c.main_root()),
+    }
+    args = [CLAUDE, "-n", name, "--agent", role, "--model", model, "--effort", effort]
+    if resume_id:
+        args += ["-r", resume_id]
+    if prompt:
+        args.append(prompt)
+    env_part = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+    return f"cd {shlex.quote(str(cwd))} && exec env {env_part} {' '.join(shlex.quote(x) for x in args)}"
+
+
+def cmd_start(a) -> None:
+    name = a.name
+    role = role_for(name, a.role)
+    conf = roles().get(role)
+    if not conf:
+        c.fail(f"role {role} is not in agentops/roles.tsv")
+    p = pane_for(name)
+    if p and not p["dead"]:
+        c.fail(f"{name} is already running (pane {p['id']}); use `agent resume {name}` after it exits")
+    cwd = ensure_worktree(name) if conf["worktree"] else c.main_root()
+    model = a.model or conf["model"]
+    effort = a.effort or conf["effort"]
+    cmd = launch_command(name, role, cwd, a.ticket or "", model, effort, None, a.prompt)
+    if p:  # dead pane with this name: reuse it
+        tmux("respawn-pane", "-k", "-t", p["id"], cmd)
+        pid = p["id"]
+        pin_name(pid, name)
+    else:
+        pid = new_pane(name, cwd, cmd, conf["window"])
+    if a.ticket:
+        tmux("set", "-p", "-t", pid, "@ticket", a.ticket)
+    print(f"started {name} ({role}, {model}·{effort}) in {cwd} — pane {pid}")
+
+
+def resume_settings(role: str, row: dict, conf: dict) -> tuple[str, str]:
+    """Model and effort for a resumed session."""
+    # Decision: roles.tsv wins, so editing it reaches resumed sessions. Rejected: reusing the row's
+    # values for everyone, which pinned a session to whatever it first launched with.
+    # Engineers are the exception: the lead picks model and effort per ticket, so both are
+    # kept. A manual /model is still discarded on resume.
+    if role == "engineer":
+        return row.get("model") or conf["model"], row.get("effort") or conf["effort"]
+    return conf["model"], conf["effort"]
+
+
+def cmd_resume(a) -> None:
+    row = c.latest_by_name(a.name)
+    if not row:
+        c.fail(f"no session named {a.name} in agentops/sessions.tsv")
+    role = row.get("role") or role_for(a.name, None)
+    conf = roles().get(role, {"model": row.get("model") or "sonnet", "effort": row.get("effort") or "medium",
+                              "window": "engineers"})
+    transcript = row.get("transcript_path") or ""
+    if transcript and not Path(transcript).exists():
+        # Claude Code writes a transcript only after the first message: a session that was opened
+        # and closed without one has nothing to resume, so start it fresh instead of failing.
+        print(f"{a.name}: session {row['session_id'][:8]} has no saved conversation; starting fresh")
+        return cmd_start(argparse.Namespace(name=a.name, role=row.get("role") or None,
+                                            ticket=row.get("ticket") or None, model=None, effort=None,
+                                            prompt=None))
+    cwd = Path(row.get("cwd") or c.main_root())
+    if not cwd.exists():
+        c.fail(f"{cwd} no longer exists; resume needs the session's original folder")
+    prompt = ("You were resumed after a restart. Reread your ticket "
+              "(agentops/bin/ticket show $AGENT_TICKET) and your last handoff, then continue.")
+    model, effort = resume_settings(role, row, conf)
+    cmd = launch_command(a.name, role, cwd, row.get("ticket", ""), model, effort, row["session_id"], None)
+    p = pane_for(a.name)
+    if p and not p["dead"]:
+        c.fail(f"{a.name} is still running in pane {p['id']}")
+    if p:
+        tmux("respawn-pane", "-k", "-t", p["id"], cmd)
+        pid = p["id"]
+        pin_name(pid, a.name)
+    else:
+        pid = new_pane(a.name, cwd, cmd, conf["window"])
+    if row.get("ticket"):
+        tmux("set", "-p", "-t", pid, "@ticket", row["ticket"])
+    print(f"resumed {a.name} (session {row['session_id'][:8]}) in {cwd} — pane {pid}")
+    print(f"tip: tell it → {prompt}")
+
+
+def active_names() -> list[str]:
+    """Who `up` brings back: assignees of in-progress/blocked tickets, plus every session that was
+    still open when things stopped (no ended_at: a reboot, a crash, tmux killed). A session you
+    closed yourself (/exit, Ctrl-D) has ended_at and stays closed."""
+    names = set()
+    for t in c.all_tickets():
+        if t.get("status") in {"in-progress", "blocked"} and t.get("assignee"):
+            names.add(t["assignee"])
+    latest = {}
+    for row in c.read_registry():
+        if row.get("name"):
+            latest[row["name"]] = row
+    names |= {n for n, row in latest.items() if not row.get("ended_at")}
+    return sorted(names)
+
+
+def cmd_up(a) -> None:
+    started = []
+    if not session_exists() or not pane_for("lead"):
+        if c.latest_by_name("lead"):
+            cmd_resume(argparse.Namespace(name="lead"))
+        else:
+            cmd_start(argparse.Namespace(name="lead", role="lead", ticket=None, model=None, effort=None, prompt=None))
+        started.append("lead")
+    ensure_dashboard()
+    for name in active_names():
+        p = pane_for(name)
+        if p and not p["dead"]:
+            continue
+        if c.latest_by_name(name):
+            cmd_resume(argparse.Namespace(name=name))
+            started.append(name)
+    print(f"up: {', '.join(started) or 'everything was already running'}")
+    if getattr(a, "open", False):
+        cmd_open(a)
+    else:
+        print("attach with: agentops/bin/agent attach")
+
+
+def cmd_down(a) -> None:
+    root = c.main_root()
+    if a.checkpoint and session_exists():
+        msg = ("End of day. Stop at the next safe point: add a ticket comment saying exactly where you "
+               "stopped and what's next, then end your turn.")
+        for p in panes():
+            if p["name"] not in ("", "dashboard") and not p["dead"]:
+                tmux("send-keys", "-t", p["id"], msg, "Enter")
+        print("checkpoint prompt sent to every live session; run `agent down` again once they're idle")
+        return
+    subprocess.run([str(root / "agentops/bin/transcripts"), "backup"])
+    subprocess.run([str(root / "agentops/bin/report")])
+    if session_exists():
+        tmux("detach-client", "-s", SESSION)
+    print(f"down: transcripts backed up, report written, tmux detached. Sessions keep running; "
+          f"`tmux kill-session -t {SESSION}` ends them.")
+
+
+def cmd_list(a) -> None:
+    states = {s.get("session_id"): s for s in c.all_states()}
+    latest = {}
+    for row in c.read_registry():
+        latest[row["name"] or f"(unnamed {row['session_id'][:8]})"] = row
+    for name, row in latest.items():
+        st = states.get(row["session_id"], {})
+        state = st.get("state", "?")
+        if state not in ("ended",) and st.get("pid") and not c.pid_alive(st["pid"]):
+            state = "dead"
+        print(f"{name:16} {row.get('role',''):11} {row['session_id'][:8]}  {state:16} {row.get('cwd','')}")
+
+
+def cmd_attach(a) -> None:
+    # In iTerm2, attach in control mode (-CC): every tmux window becomes a native iTerm tab
+    # (⌘1, ⌘2 …, drag one out for its own window) and splits become iTerm split panes.
+    # Outside iTerm, or with --plain, a normal tmux attach.
+    iterm = os.environ.get("TERM_PROGRAM") == "iTerm.app" or "ITERM_SESSION_ID" in os.environ
+    cc = ["-CC"] if iterm and not a.plain and not os.environ.get("TMUX") else []
+    os.execvp(TMUX, [TMUX, *cc, "attach", "-t", SESSION])
+
+
+def cmd_open(a) -> None:
+    """Open an iTerm window attached to the team, unless one is attached already."""
+    if not session_exists():
+        c.fail("nothing to open: run `agent up` first")
+    if (tmux("list-clients", "-t", SESSION).stdout or "").strip():
+        print("already open in a terminal (switch to it; ⌘` cycles iTerm windows)")
+        return
+    if subprocess.run(["open", "-Ra", "iTerm"], capture_output=True).returncode != 0:  # any install location
+        print("iTerm not found: in any terminal run  agentops/bin/agent attach")
+        return
+    root = str(c.main_root()).replace("'", "'\\''")
+    script = ('on run argv\n tell application "iTerm"\n activate\n'
+              '  set w to (create window with default profile)\n'
+              '  tell current session of w to write text (item 1 of argv)\n end tell\nend run')
+    r = subprocess.run(["osascript", "-e", script, f"cd '{root}' && agentops/bin/agent attach"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print("couldn't open iTerm (" + r.stderr.strip()[:200] + "); run  agentops/bin/agent attach")
+    else:
+        print("opened iTerm: one tab per session (dashboard, lead, …)")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="agent", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("start"); s.add_argument("name"); s.add_argument("--role")
+    s.add_argument("--ticket"); s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--prompt")
+    s.set_defaults(f=cmd_start)
+    s = sub.add_parser("resume"); s.add_argument("name"); s.set_defaults(f=cmd_resume)
+    s = sub.add_parser("up"); s.add_argument("--open", action="store_true", help="then open iTerm attached")
+    s.set_defaults(f=cmd_up)
+    s = sub.add_parser("open"); s.set_defaults(f=cmd_open)
+    s = sub.add_parser("down"); s.add_argument("--checkpoint", action="store_true"); s.set_defaults(f=cmd_down)
+    s = sub.add_parser("list"); s.set_defaults(f=cmd_list)
+    s = sub.add_parser("attach"); s.set_defaults(f=cmd_attach)
+    s.add_argument("--plain", action="store_true", help="classic tmux attach even inside iTerm")
+    a = p.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

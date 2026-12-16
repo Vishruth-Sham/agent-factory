@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""PreToolUse on Bash: secrets, staging, test evidence, destructive operations, commit provenance.
+
+deny  reading or printing .env; `git add -A|.|--all|-u`; `git commit -a`; a test run piped to
+      tail/head; force push; a shell write to a protected path (agentops/config); a commit without
+      Ticket:/Agent:/Session: trailers (registered sessions); a commit whose staged changes
+      contain a secret value.
+ask   closing a ticket: a real `agentops/bin/land` run, or `ticket move <key> done`.
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+PROJECT = Path(__file__).resolve().parents[2]  # the main checkout: hooks run from there (see run)
+sys.path.insert(0, str(PROJECT / "agentops" / "lib"))
+c = sl = None  # imported in load_helpers(): an import error must reach the fail-closed handler
+
+
+def load_helpers() -> None:
+    global c, sl
+    import agentops_common
+    import shell_lines
+    c, sl = agentops_common, shell_lines
+
+
+TEST_RUNNERS = r"(pytest|py\.test|unittest|scripts/verify|npm (run )?test|pnpm test|yarn test|bun test|vitest|jest|go test|cargo test|make test|node --test)"
+
+
+def decide(decision: str, reason: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                             "permissionDecision": decision,
+                                             "permissionDecisionReason": reason}}))
+    sys.exit(0)
+
+
+def mark_waiting(data: dict, reason: str) -> None:
+    """Show the session as waiting on the human before the prompt appears (status --needs-me).
+    # Decision: Claude Code's Notification hook alone can miss a guard's ask, so the guard that
+    # asks says so itself. A dashboard write must never block the ask."""
+    sid = data.get("session_id")
+    if not sid or c is None:
+        return
+    try:
+        c.write_state(sid, state="waiting for you", since=c.now(), last_action=reason[:90],
+                      asked_tool=data.get("tool_use_id", ""))
+        c.tmux_set("@status", "WAITING FOR YOU")
+    except OSError:
+        pass
+
+
+def segments(cmd: str) -> list[str]:
+    """Split a shell line into simple commands on ; && || and newlines (pipes kept together)."""
+    return [s.strip() for s in re.split(r"(?:;|&&|\|\||\n)", cmd) if s.strip()]
+
+
+WORD = r"""(?:"[^"]*"|'[^']*'|(?:\\.|[^\s"';&|])+)"""  # one shell word, possibly quoted
+GIT_GLOBALS = re.compile(
+    rf"\bgit(?:\s+(?:-[Cc]\s+{WORD}|--(?:git-dir|work-tree|namespace)(?:=|\s+){WORD}|--no-pager|-P))+(?=\s)")
+
+
+def without_git_globals(text: str) -> str:
+    """`git -C dir push` → `git push`, so every git rule sees the subcommand."""
+    return GIT_GLOBALS.sub("git", text)
+
+
+def folder(word: str, base: str | None) -> str | None:
+    """The folder a shell word names, or None when it can't be known before the shell runs."""
+    if "$" in word or "`" in word:
+        return None
+    path = Path(os.path.expanduser(re.sub(r"\\(.)", r"\1", word.strip("'\""))))
+    if not path.is_absolute():
+        if base is None:
+            return None
+        path = Path(base or ".") / path
+    return str(path) if path.is_dir() else None
+
+
+def git_commands(cmd: str, cwd: str):
+    """Yield (command with git's global options removed, folder it acts on or None)."""
+    # Decision: follow `cd` and `-C`, and report None for what can't be resolved ($VAR, $(…)) so the
+    # caller asks. Rejected: assuming the session's folder, which skipped the gates.
+    here: str | None = cwd
+    for seg in segments(cmd):
+        moved = re.match(rf"\(?\s*cd\s+({WORD})", seg)
+        if moved:
+            here = folder(moved.group(1), here)
+            continue
+        found = GIT_GLOBALS.search(seg)
+        target = here
+        for word in re.findall(rf"\s-C\s+({WORD})", found.group(0) if found else ""):
+            target = folder(word, target)
+        yield " ".join(without_git_globals(seg).split()), target
+
+
+def names_land(words: list[str]) -> bool:
+    """A path to land, or the bare name where a program or an interpreter's script goes."""
+    interpreted = bool(words) and Path(words[0]).name.startswith("python")
+    return any(w.endswith("/land") for w in words) or words[:1] == ["land"] or (interpreted and "land" in words)
+
+
+def plain_dry_run(words: list[str]) -> bool:
+    """`agentops/bin/land <KEY> --dry-run` exactly: no wrapper. A dry run closes nothing."""
+    key = c.key_pattern()
+    return (bool(words) and words[0].endswith("bin/land") and "--dry-run" in words[1:]
+            and sum(bool(re.fullmatch(key, w)) for w in words[1:]) == 1
+            and all(re.fullmatch(rf"{key}|--dry-run", w) for w in words[1:]))
+
+
+def closes_ticket(cmd: str) -> bool:
+    """`ticket move <key> done`, in any form the shell guard can see."""
+    pipelines = sl.parse(cmd)
+    if pipelines is None:
+        return bool(re.search(r"\bticket\b.*\bmove\b.*\bdone\b", cmd))
+    return any(any(w.endswith("ticket") for w in part.words) and "move" in part.words and "done" in part.words
+               for p in pipelines for part in p)
+
+
+def runs_land(cmd: str) -> bool:
+    """True unless every mention of land only reads it or is a plain dry run."""
+    # Decision: fail closed. Looking for the program name missed `timeout land …` and the like.
+    pipelines = sl.parse(cmd)
+    if pipelines is None:
+        return "bin/land" in cmd
+    return any(any(names_land(part.words) for part in p)
+               and not all(sl.is_read(part.words) or plain_dry_run(part.words) for part in p)
+               for p in pipelines)
+
+
+WRITERS = re.compile(r"\b(sed\s+-i|rm|mv|cp|tee|truncate|chmod|ln)\b|>")
+
+
+def protected_write(segment: str) -> str:
+    """The protected glob a writing command names, or ''. Matches text: stops accidents, not intent."""
+    globs = c.protected_globs()
+    if not globs or not WRITERS.search(segment):
+        return ""
+    for glob in globs:
+        stem = glob.split("*", 1)[0].rstrip("/")
+        if stem and stem in segment:
+            return glob
+    return ""
+
+
+def check_commit(cmd: str, cwd: str) -> None:
+    # 1. secrets in what is staged
+    scan = PROJECT / "scripts" / "secret-scan"
+    if scan.exists():
+        r = subprocess.run([str(scan), "--staged"], cwd=cwd or None, capture_output=True, text=True)
+        if r.returncode != 0:
+            decide("deny", "Commit refused: staged changes contain a secret value.\n" + r.stdout.strip())
+    # 2. provenance trailers (only for sessions launched by agentops/bin/agent)
+    if not c.is_registered():
+        return
+    # 3. shared state (tickets, handoffs, worklog, registry) lives uncommitted in the main checkout
+    #    and only the lead commits it. On an engineer's branch it collides with main at merge time.
+    if c.identity()["role"] not in ("lead", "ops"):
+        staged = c.git("diff", "--cached", "--name-only", cwd=cwd or None) or ""
+        shared = [f for f in staged.splitlines() if f.startswith("agentops/")]
+        if shared:
+            decide("deny", "Commit refused: agentops/ is shared state that only the lead commits "
+                   f"(staged: {', '.join(shared[:5])}). Unstage it: git restore --staged agentops/")
+    msg = cmd
+    m = re.search(r"(?:-F|--file)[ =](\S+)", cmd)
+    if m:
+        f = Path(m.group(1).strip("'\""))
+        if not f.is_absolute():
+            f = Path(cwd or ".") / f
+        try:
+            msg += "\n" + f.read_text()
+        except OSError:
+            pass
+    need = {"Ticket": rf"Ticket:\s*{c.key_pattern()}", "Agent": r"Agent:\s*\S+", "Session": r"Session:\s*[0-9a-f-]{8,}"}
+    missing = [k for k, pat in need.items() if not re.search(pat, msg)]
+    if missing:
+        ident = c.identity()
+        decide("deny", "Commit refused: every commit needs trailers "
+               f"(missing: {', '.join(missing)}). Add at the end of the message:\n"
+               f"Ticket: {ident['ticket'] or c.ticket_prefix() + '-NNN'}\nAgent: {ident['name']}\nSession: <your session id>\n"
+               "Your session id is in the banner at the start of this session.")
+
+
+def main() -> None:
+    load_helpers()
+    data = json.load(sys.stdin)
+    cmd = (data.get("tool_input") or {}).get("command", "")
+    cwd = data.get("cwd") or ""
+    if not cmd:
+        return
+    flat = " ".join(without_git_globals(cmd).split())
+
+    # ---- secrets
+    if re.search(r"(^|[\s/'\"=<])\.env(\s|$|['\";|&)])", cmd) and not re.search(r"\.env\.example", cmd):
+        if not re.search(r"^\s*(git\s+(check-ignore|status|ls-files))", cmd):
+            decide("deny", "Secrets: commands that touch .env are blocked for Claude sessions "
+                           "(they would put values in the transcript). Run it yourself, or have code "
+                           "read the file at runtime.")
+    if re.search(r"\b(printenv|env)\b\s*($|\|)", flat) or re.search(r"\bset\s*\|", flat):
+        decide("deny", "Printing the whole environment can leak secrets into the transcript.")
+
+    reasons: list[str] = []  # every reason to ask, shown together
+    unknown_commit = False
+    for s, target in git_commands(cmd, cwd):
+        # ---- staging by path
+        if re.match(r"git\s+add\s+(.*\s)?(-A|--all|-u|--update|\.|\*|:/)(\s|$)", s):
+            decide("deny", "Stage by path: `git add <path>…`, never -A / . / -u (CLAUDE.md rule 4).")
+        if re.match(r"git\s+commit\b", s) and re.search(r"\s-[a-zA-Z]*a[a-zA-Z]*\b|\s--all\b", s):
+            decide("deny", "No `git commit -a`: stage by path first (CLAUDE.md rule 4).")
+        # ---- test evidence
+        if re.search(TEST_RUNNERS, s) and re.search(r"\|\s*(tail|head)\b", s):
+            decide("deny", "Never verify a suite through | tail or | head: the executed count must be "
+                           "visible. Use scripts/verify -- <command> (CLAUDE.md rule 5).")
+        # ---- protected paths through the shell (accident catcher: the edit guard covers Edit/Write)
+        touched = protected_write(s)
+        if touched:
+            decide("deny", f"{touched} is a protected path (agentops/config): never modified (CLAUDE.md rule 2).")
+        # ---- force push
+        if re.match(r"git\s+push\b", s) and re.search(r"\s(-f|--force|--force-with-lease)\b|\s\+\S", s):
+            decide("deny", "Force push is not allowed.")
+        # ---- commits
+        if re.match(r"git\s+commit\b", s):
+            check_commit(cmd, target or cwd)
+            unknown_commit = unknown_commit or target is None
+    if unknown_commit:
+        decide("deny", "Can't tell which folder this commits in, so its staged changes can't be scanned. "
+                       "Write the folder out instead of using a variable.")
+
+    # ---- closing a ticket: the only ask
+    # Decision: one approval per ticket. A real land run merges and closes the ticket, so it asks
+    # once; a dry run does not. git merge, gh pr merge and pushes are left to the lead under CLAUDE.md.
+    if runs_land(cmd):
+        reasons.append("Approval gate: land merges this ticket into main and closes it.")
+    if closes_ticket(cmd):
+        reasons.append("Approval gate: this closes a ticket (moves it to done).")
+    if reasons:
+        mark_waiting(data, " | ".join(dict.fromkeys(reasons)))
+        decide("ask", " | ".join(dict.fromkeys(reasons)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:  # SystemExit (decide) is not an Exception and passes through
+        # Decision: fail closed. A crash exits 1, which Claude Code treats as "no opinion", so the
+        # command would run unchecked. Rejected: letting the hook fail open.
+        decide("ask", f"The shell guard failed ({type(error).__name__}: {error}); asking instead of "
+                      "letting this command run unchecked.")

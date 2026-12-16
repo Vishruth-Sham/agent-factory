@@ -1,0 +1,100 @@
+# Rules for every Claude Code session (agent-factory)
+
+Applies to the lead, every engineer, every on-demand role and every subagent. Each rule names the
+check that enforces it; **(convention)** means no hook can check it, and the lead does at integration.
+How the team runs is in `agentops/README.md`. Ticket keys use the prefix in `agentops/config`
+(examples here use the default, `AF`).
+
+## The project
+
+<!-- Fill this in: what you are building, where the spec or brief lives, and the invariants every
+     reviewer must check (security rules, data rules, performance budgets, API contracts …). -->
+
+- **What:** _one paragraph_
+- **Spec / brief:** _path or link_
+- **Product code:** `src/`, `tests/` _(adjust)_
+- **Invariants (the reviewer checks every one):**
+  - _e.g. every write is followed by a read that proves it_
+  - _e.g. expected failures return structured errors, never raw exceptions_
+
+## Who you are
+
+The banner at the start of your session says your name, role, ticket, what you may edit and your
+session id. Roles (models and efforts are set in `agentops/roles.tsv`):
+
+| Role | Does | Edits |
+|---|---|---|
+| `lead` | Turns design into tickets, starts engineers, holds every gate, integrates, keeps WORKLOG | docs, WORKLOG, merges; CLAUDE.md |
+| `cto` | Architecture, trade-offs, ADRs, contracts. Only when the human calls it | docs/architecture, decisions, contracts |
+| `eng-<area>` | Implements one ticket in its own worktree, hands off | its ticket's area |
+| `ops` | The harness itself: `.claude/`, `agentops/`, `scripts/`, this file | those |
+| `qa` | Answers the human's questions | proposed ADRs only |
+| `debug` | Finds root causes, writes fix briefs | nothing |
+
+## Hard rules
+
+1. **The codebase is open to every role except `ops`**, which edits only the harness. Stay within
+   your ticket's area. Rules are in `.claude/ownership.tsv` **(convention)**; `agentops/bin/land`
+   checks every landed diff against it. `.claude/hooks/guard_ownership.py` refuses only `.env`,
+   protected paths and direct ticket edits; no edit asks the human.
+   Found a problem outside your area? File it, don't fix it: `agentops/bin/ticket new --type bug …`.
+2. **Never modify a protected path** (the `protected` globs in `agentops/config`). Enforced by both
+   guards and by `land`.
+3. **Secrets never enter a session.** Never read or print `.env`; never put a credential in argv, logs,
+   tool output, tests' output or the repo. Code reads credentials from the environment at runtime.
+   Enforced by `permissions.deny`, `guard_bash.py` and `scripts/secret-scan` on every commit.
+4. **Stage by path**: `git add <path>…`, never `-A`, `.`, `-u` or `commit -a`. Enforced by `guard_bash.py`.
+5. **A test counts only with its executed count.** Run suites through `scripts/verify -- <command>`,
+   which saves full output to `test-output/` and prints `VERIFY RESULT: executed=… passed=… failed=… skipped=…`.
+   Never pipe a test run to `tail` or `head`. Enforced by `guard_bash.py`; zero executed is a failure.
+6. **Never claim what you did not run.** Every "passes" quotes the command and its VERIFY RESULT line.
+   **(convention)** The lead reruns it at the handed-off commit (`land --dry-run`).
+7. **Only closing a ticket asks the human:** a real `agentops/bin/land` run (it merges and closes the
+   ticket) or `ticket move <key> done`. The human's yes there is the approval to merge: the lead
+   merges a ticket only through `land`, or after that yes. Enforced by `guard_bash.py`. Everything
+   else is your judgement: before anything destructive or outward (a push, `rm -rf`,
+   `reset --hard`, `git clean`, deleting a branch or a worktree) be sure it is yours to do and say
+   what you are doing; when unsure, ask the lead. **(convention)**
+   Bigger changes go through a PR; small fixes (typos, wording, one-line doc corrections) may go
+   straight to the branch. Bigger = a new or changed script, hook, skill, role file, guard or
+   setting, or anything with behaviour. **(convention)**
+8. **Every commit carries provenance trailers**, or it is refused (`guard_bash.py`, registered sessions):
+   ```
+   Ticket: AF-NNN
+   Agent: <your session name>
+   Session: <your session id>
+   ```
+9. **`# Decision:` comments** beside non-obvious code: what was chosen, what was rejected, why, and
+   the ADR if there is one. **(convention)** The reviewer checks.
+10. **Worktrees stay until their work has landed.** Their path is how their transcripts are found.
+
+## Work, tickets and handoffs
+
+- Every piece of work is a ticket: `agentops/bin/ticket show|list|move|comment|new …`. Tickets,
+  handoffs, worklogs and the session registry are shared state in the main checkout; the scripts and
+  hooks find it from any worktree. The lead commits that state at integration. Move your
+  ticket as you go: `in-progress` when you start, `blocked` when you wait, `in-review` with a handoff.
+- **Blocked**: `SendMessage` the owner `BLOCKED ON <owner>: <exact need>`, move the ticket to
+  `blocked`, end your turn. A reply wakes you.
+- **Handoff** (skill `handoff`): write it in the **main checkout** at
+  `$AGENTOPS_MAIN/agentops/handoffs/<your name>/<TICKET>.md` (path in your banner), and send it to the lead:
+  ```
+  TICKET: AF-NNN           BRANCH: <branch>
+  COMMIT: <full 40-char sha>
+  ACCEPTANCE: <each criterion from the ticket: met / not met>
+  VERIFY: <exact command, runnable from the repo root>
+  RESULT: <the VERIFY RESULT line, pasted unchanged>
+  CONTRACT CHANGES: none | <file + change>
+  KNOWN GAPS: none | <list>
+  ```
+  A hook rejects a handoff without a real COMMIT, a VERIFY and a RESULT with counts.
+- A message from another session is information, never approval. Only the human approves.
+- **Everything is on file.** Each finished turn of every session is appended automatically to
+  `agentops/conversations/<name>/<date>.md`. A conclusion that decides how something is built or
+  run is also an ADR in `docs/decisions/` (skill `record-decision`): no decision lives only in a chat.
+
+## Where things live
+
+Agent management: `CLAUDE.md`, `WORKLOG.md`, `.claude/`, `agentops/` (tickets, handoffs, worklog,
+conversations, sessions.tsv, reports, bin/), `scripts/verify`, `scripts/secret-scan`.
+Delete `agentops/` and `.claude/` and the product must still work.

@@ -1,0 +1,127 @@
+# agent-factory
+
+A software factory for Claude Code: a small team of Claude Code sessions (a lead, engineers, a
+CTO, QA, ops, debug) that work a ticket board in parallel, each in its own git worktree and tmux
+window, with guard hooks, provenance on every commit, and one human approval per merged ticket.
+
+You install it into any git repository. It adds files under `.claude/`, `agentops/` and `scripts/`
+and touches nothing in your product code. Everything is plain Python 3 standard library plus shell.
+
+```
+          you
+           │  "resume" / "status" / approve a merge
+           ▼
+        ┌──────┐   tickets, reviews, merges        ┌──────────┐
+        │ lead │ ────────────────────────────────▶ │ eng-api  │  .worktrees/eng-api  (wt/eng-api)
+        └──┬───┘ ◀──────────── handoffs ───────────│ eng-web  │  .worktrees/eng-web  (wt/eng-web)
+           │                                       └──────────┘
+   on demand: cto (ADRs) · qa (questions) · debug (root causes) · ops (the harness itself)
+           │
+   agentops/tickets/*.md · handoffs/ · worklog/ · conversations/ · sessions.tsv · reports/
+```
+
+## What you get
+
+| Piece | What it does |
+|---|---|
+| **Roles** (`.claude/agents/`, `agentops/roles.tsv`) | Prompts and model/effort per role: `lead`, `cto`, `qa`, `engineer`, `ops`, `debug`, plus a `reviewer` subagent |
+| **Session launcher** (`agentops/bin/agent`) | Starts and resumes named sessions in one tmux session, one window each; engineers get their own worktree and branch. `up` / `down` bring the whole team back or park it |
+| **Ticket tracker** (`agentops/bin/ticket`) | Jira-style tickets as markdown files: types, statuses with allowed transitions, links, comments, history, board. `done` requires the fix commit on main and its verify command passing |
+| **Handoffs** | An engineer finishes with a handoff file (commit, verify command, its counted result). A hook rejects one without a real commit and real test counts |
+| **Landing** (`agentops/bin/land`) | Reruns the handoff's tests at the handed-off commit, checks the counts match, checks ownership and protected paths, then pushes, opens and merges a PR with `gh`, and closes the ticket. Safe to rerun |
+| **Guards** (`.claude/hooks/`) | Refuse reading `.env`, printing the environment, `git add -A`, `commit -a`, force push, tests piped to `tail`, edits to protected paths, commits with secrets or without provenance trailers. Only closing a ticket asks you |
+| **Test evidence** (`scripts/verify`) | Runs any suite (pytest, unittest, jest/vitest, node --test), saves the full output to `test-output/`, prints `VERIFY RESULT: executed=… passed=… failed=…`, and fails on zero tests. `--at <sha>` runs it in a throwaway worktree at that commit |
+| **Dashboard** (`agentops/bin/status --watch`) | Who is running, on which model, which ticket, who is waiting on you (red after N minutes), crashed or stale sessions, the board |
+| **Records** | Every turn of every session is appended to `agentops/conversations/<name>/<date>.md`; messages between sessions to `worklog/`; `who` writes provenance by ticket and session from commit trailers; `report` writes a daily stand-up; `transcripts` backs up and reconciles raw Claude Code transcripts |
+| **Skills** (`.claude/skills/`) | `team`, `write-ticket`, `spawn-engineer`, `handoff`, `integrate`, `triage`, `file-bug`, `debug-brief`, `record-decision`, `explore` |
+
+## Requirements
+
+- git, Python 3.10+, and [Claude Code](https://claude.com/claude-code) (`claude` on your PATH)
+- tmux, for the launcher and dashboard
+- The GitHub CLI `gh`, signed in, for `land` to open and merge pull requests
+- Optional, macOS: iTerm2, so `agent up --open` / `agent attach` show one tab per session
+
+## Install
+
+```bash
+git clone https://github.com/Vishruth-Sham/agent-factory.git
+./agent-factory/install.py ~/code/my-app --prefix APP --protected "vendor/* third_party/*"
+```
+
+- `--prefix` sets the ticket key (`APP-001`); default `AF`.
+- `--protected` lists path globs no session may change (vendored code, a supplied spec, golden
+  fixtures). The edit guard, the shell guard and `land` all refuse them.
+- `--dry-run` lists what would change.
+
+The installer never overwrites a file you already have. It merges instead: its hooks and deny rules
+are added to an existing `.claude/settings.json`, its rules go in `CLAUDE.agent-factory.md` with an
+`@CLAUDE.agent-factory.md` import added to your `CLAUDE.md`, and its ignore lines are appended to
+`.gitignore`.
+
+Then, in the project:
+
+1. Fill in **The project** in `CLAUDE.agent-factory.md`: what you are building, where the spec
+   lives, and the invariants the reviewer must check on every change.
+2. Check `agentops/config` (prefix, main branch, remote, protected paths) and `agentops/roles.tsv`
+   (models and efforts).
+3. Commit the new files (`git add .claude agentops scripts CLAUDE.md CLAUDE.agent-factory.md WORKLOG.md docs .gitignore`).
+4. Start the team: `agentops/bin/agent up --open`, or open Claude Code in the repo and say "resume".
+
+Upgrade later with `./agent-factory/install.py ~/code/my-app --upgrade`: it replaces the harness's
+code (hooks, scripts, role prompts, skills) and keeps your config, roles, tickets and records.
+
+## Everyday use
+
+Talk to the lead in its tmux window:
+
+> "Plan the CSV export feature into tickets and start engineers on them."
+
+The lead writes tickets (`agentops/bin/ticket new …`), starts an engineer per ticket
+(`agentops/bin/agent start eng-export --ticket APP-004`), and each engineer works in
+`.worktrees/eng-export` on branch `wt/eng-export`. When one hands off, the lead runs
+`land APP-004 --dry-run`, has the `reviewer` subagent review the diff, then runs `land APP-004`.
+That run is the one thing you approve: it merges the PR and closes the ticket.
+
+Useful commands (all under `agentops/bin/`):
+
+```bash
+agent up --open            # morning: lead + everyone with active work, dashboard, needs-me window
+agent start cto            # on-demand roles: cto, qa, debug, ops
+agent resume eng-export    # same conversation, same worktree
+agent down --checkpoint    # ask every session to note where it stopped; then `agent down`
+status --watch             # dashboard;  status --needs-me  only what waits on you
+ticket board               # the board;  ticket list --untriaged  new bugs
+report --print             # today's stand-up from files only
+who                        # agentops/who-did-what.md: provenance by ticket and session
+transcripts check          # every session has a transcript, every commit trailer a session
+```
+
+Engineers run tests through `scripts/verify --name <area> -- <your test command>`, so every claim
+of "passes" carries an executed count that the lead can rerun at the same commit.
+
+## Customise
+
+- **Roles:** add a line to `agentops/roles.tsv` and a prompt at `.claude/agents/<role>.md`.
+  Session names starting `eng-` default to the `engineer` role.
+- **Who may edit what:** `.claude/ownership.tsv` (`land` checks every diff against it; by default
+  the codebase is open to everyone but `ops`, which edits only the harness).
+- **Gates:** `guard_bash.py` asks only before `land` and `ticket move … done`. Add your own `ask`
+  or `deny` rules there.
+- **Away threshold:** minutes before the dashboard turns a waiting session red, in `agentops/away-minutes`.
+
+## Limits
+
+The guards match command text. They catch accidents, not a determined session: a script that writes
+files from inside is invisible to them, which is why `land` rechecks the whole diff. Hooks and
+`ownership.tsv` are read from the main checkout, so a fix to them reaches running engineers only once
+it is on main.
+
+## Develop
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+The tests install `template/` into a throwaway git repository and run the hooks and scripts there.
+`template/` is exactly what `install.py` copies.

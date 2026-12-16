@@ -1,0 +1,83 @@
+# The agent harness: how the team runs
+
+If this file and a script disagree, the script is right: fix this file.
+
+## Roles
+
+Models and efforts are set only in `roles.tsv`. Role prompts are in `.claude/agents/`.
+
+| Role | Default model · effort | Does | Folder |
+|---|---|---|---|
+| `lead` | Opus · medium | Tickets, starts engineers, reviews, merges, WORKLOG | main checkout |
+| `cto` | Opus · high | Architecture and ADRs, when you call it | main checkout |
+| `qa` | Opus · medium | Answers questions; may propose ADRs | main checkout |
+| `eng-<area>` | Opus · medium; Sonnet · high for very small tickets | One ticket | `.worktrees/<name>`, branch `wt/<name>` |
+| `ops` | Opus · medium | This tooling | own worktree |
+| `debug` | Opus · medium | Root cause and fix brief | main checkout |
+| `reviewer` | Opus · high (subagent of the lead, skill `integrate`) | Reviews a handoff | n/a |
+
+Add a role: a line in `roles.tsv` and a prompt in `.claude/agents/<role>.md`. A session named
+`eng-<anything>` gets the `engineer` role unless you pass `--role`.
+
+## Start, stop, watch
+
+Say "resume", "shut down", "start the cto" or "status" to Claude (skill `team`), or run:
+
+| Command (`agentops/bin/…`) | Effect |
+|---|---|
+| `agent start <name> --ticket AF-N` | New session in its own tmux window |
+| `agent resume <name>` | Same conversation. Model and effort come from `roles.tsv`; engineers keep the ones they were started with |
+| `agent up [--open]` | Resumes the lead, sessions with active tickets and sessions left open; `--open` opens iTerm (macOS) |
+| `agent down --checkpoint` | Asks every live session to note where it stopped |
+| `agent down` | Backs up transcripts, writes the report, detaches. Sessions keep running |
+| `agent attach` | Attach to the tmux session `agents` (iTerm: one tab per session) |
+| `status [--watch] [--needs-me]` | Dashboard. MODEL is the model of the latest reply; effort is the launch value |
+
+## From ticket to merge
+
+1. `ticket new` (skill `write-ticket`): owned paths, acceptance criteria, verify command.
+2. The lead starts the engineer (skill `spawn-engineer`).
+3. Engineer: `in-progress`, commits with `Ticket:`, `Agent:`, `Session:` trailers.
+4. Handoff in `handoffs/<name>/<TICKET>.md` (COMMIT, VERIFY, RESULT with counts), then `in-review`.
+5. Lead (skill `integrate`): `bin/land <key> --dry-run` (tests at the handed-off commit, ownership,
+   protected paths), then the `reviewer` subagent.
+6. `bin/land <key>` asks you once (it closes the ticket), then pushes, opens and merges a PR with
+   `gh`, updates main, closes the ticket (`done` needs the tests passing on main) and refreshes the
+   records. Safe to rerun.
+
+`ticket` sends no messages: `new` and `assign` only print a reminder. The lead also gets a "needs
+your attention" list (untriaged, blocked, stale, waiting for review) on every turn.
+
+## What the guards do
+
+| Guard | Refuses | Asks you |
+|---|---|---|
+| `guard_ownership.py` (Edit, Write) | `.env` files, protected paths, direct ticket edits | nothing |
+| `guard_bash.py` (shell) | commands touching `.env`, printing the environment, `git add -A`/`.`, `commit -a`, tests piped to `tail`/`head`, force push, shell writes to protected paths, commits with secrets or missing trailers, commits in a folder it can't tell | closing a ticket: a real `bin/land` run, `ticket move <key> done` |
+
+Sessions you start by hand have no trailer rule; the other shell rules still apply.
+
+**Known gaps**
+- A shell command that writes into `.claude/` or `agentops/` (a script, a redirect) is **not**
+  caught: the ownership guard only sees Edit and Write. `land` checks the whole diff instead.
+- The shell guard follows `git -C` and `cd`; when it can't tell the folder (`$VAR`), it refuses
+  the commit. Git run from inside a script or an alias is not seen.
+- Both guards match text. They stop accidents, not a determined session.
+
+Other hooks: `session_events.py` (session registry, banner, dashboard state, conversation log,
+transcript backup on exit) and `post_tool.py` (checks handoffs, logs sent messages). Hooks and
+`ownership.tsv` are read from the **main checkout**, so a fix applies only once it is on main.
+
+## Records
+
+| What | Where |
+|---|---|
+| Settings: ticket prefix, main branch, remote, protected paths | `config` |
+| Tickets, handoffs, messages, per-session notes | `tickets/`, `handoffs/`, `worklog/` |
+| One entry per turn (can miss or merge turns) | `conversations/<name>/<date>.md` |
+| Session registry, provenance, daily report | `sessions.tsv`, `bin/who`, `bin/report` |
+| Raw transcripts | `~/.claude/projects/`, copied to `claude-code-transcripts/` (gitignored) and `~/claude-archive/<repo>/` |
+
+`bin/transcripts check` reconciles transcripts with the registry and commit trailers;
+`bin/transcripts collect` copies them with a `MANIFEST.tsv` and runs the secret scan (it does not
+commit). Extra folders whose sessions belong to the project go in `transcript-dirs.txt`.

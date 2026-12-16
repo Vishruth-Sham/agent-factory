@@ -1,0 +1,23 @@
+---
+name: spawn-engineer
+description: Start an engineer session for a ticket in its own worktree, with the right model, ownership and kickoff message. Lead only.
+---
+# Start an engineer
+
+1. Check: the ticket exists, has acceptance criteria and a verify command; no other running
+   engineer's ticket covers the same paths (nothing enforces this). There is no cap on
+   how many engineers run at once. `agentops/bin/status` shows who's running.
+2. Assign: `agentops/bin/ticket assign AF-NNN eng-<area>`.
+3. Pick the model for this ticket, one of two (the aliases mean the latest version):
+   - **Opus medium** (default): `agentops/bin/agent start eng-<area> --ticket AF-NNN`
+   - **Sonnet high**, for a very small ticket: add `--model sonnet --effort high`. Very small =
+     about 30 changed lines or fewer outside tests, and nothing touching data writes, security,
+     error handling or recovery, secrets, or the project's invariants (CLAUDE.md). In doubt, it is not very small. This is
+     for implementing only: every review runs on Opus high (skill `integrate`).
+
+   Say which and why in the WORKLOG line. Resume keeps the choice. This creates
+   `.worktrees/eng-<area>` on branch `wt/eng-<area>` and a tmux pane.
+4. Kick off: `SendMessage` to `eng-<area>`: "ASSIGNED AF-NNN: <title>. Read it with
+   `agentops/bin/ticket show AF-NNN`, then start." Ask for an idle notice if offered, so you hear
+   if it stops without a handoff.
+5. Log one line in WORKLOG's agent map.

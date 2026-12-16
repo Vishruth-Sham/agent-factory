@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Jira-style ticket tracker. Tickets are files in the main checkout's agentops/tickets/.
+
+  ticket new --type task|bug|chore|spike|epic --title "…" [--epic AF-1] [--component c]
+             [--priority p] [--assignee name] [--links "blocked-by AF-3"] [--body "…" | --body-file f]
+  ticket move <key> <status> [--sha <sha> --verify "<cmd>"] [--reason "…"]
+  ticket assign <key> <name>
+  ticket comment <key> "text" | ticket comment <key> --file f   (f may be - for stdin)
+  ticket link <key> <blocks|blocked-by|relates|caused-by|parent> <other-key>
+  ticket show <key> | history <key>
+  ticket list [--status s] [--assignee a] [--epic e] [--type t] [--untriaged]
+  ticket board [--write]
+
+Every change appends a dated line to the ticket's ## History. Nothing else should edit tickets.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import agentops_common as c  # noqa: E402
+
+ACTIVE = {"in-progress", "blocked", "in-review"}
+TRANSITIONS = {
+    "backlog": {"todo", "in-progress", "blocked", "wontfix"},
+    "todo": {"backlog", "in-progress", "blocked", "wontfix"},
+    "in-progress": {"blocked", "in-review", "todo", "wontfix"},
+    "blocked": {"in-progress", "todo", "wontfix"},
+    "in-review": {"in-progress", "done", "wontfix"},
+    "done": {"in-progress"},          # reopen
+    "wontfix": {"todo"},              # reopen
+}
+
+
+def actor() -> str:
+    ident = c.identity()
+    return ident["name"] or "human"
+
+
+def save(t: dict, history: str | None = None) -> None:
+    t["updated"] = c.now()
+    if history:
+        body = t.get("_body", "")
+        if "## History" not in body:
+            body = body.rstrip() + "\n\n## History\n"
+        t["_body"] = body.rstrip("\n") + f"\n- {t['updated']} · {actor()} · {history}\n"
+    Path(t["_path"]).write_text(c.render_ticket(t))
+
+
+def get(key: str) -> dict:
+    t = c.find_ticket(key)
+    if not t:
+        c.fail(f"no ticket {key}")
+    return t
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:48] or "ticket"
+
+
+def from_file(path: str) -> str:
+    """Text from a file, or from stdin for `-`."""
+    # Decision: long text comes from a file or stdin, never the command line, where the shell guard
+    # reads gate words in it and asks the human.
+    try:
+        raw = sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
+        text = raw.decode("utf-8")
+    except OSError as error:
+        sys.exit(f"ticket: can't read {path}: {error.strerror or error}")
+    except UnicodeDecodeError:
+        sys.exit(f"ticket: {path} is not UTF-8 text")
+    # a line that starts a section would split the ticket file: indent it
+    return re.sub(r"(?m)^(## )", r" \1", text.strip())
+
+
+def one_text(inline: str | None, path: str | None, what: str) -> str | None:
+    if inline is not None and path is not None:
+        sys.exit(f"ticket: give the {what} inline or as a file, not both")
+    if path is None:
+        return inline
+    text = from_file(path)
+    if not text:
+        sys.exit(f"ticket: the {what} in {path} is empty")
+    return text
+
+
+def cmd_new(a) -> None:
+    a.body = one_text(a.body, a.body_file, "body")
+    with c.Lock("tickets"):
+        prefix = c.ticket_prefix()
+        nums = [int(m.group(1)) for p in c.tickets_dir().glob(f"{prefix}-*.md")
+                if (m := re.match(rf"{re.escape(prefix)}-(\d+)", p.name))]
+        key = f"{prefix}-{(max(nums) + 1) if nums else 1:03d}"
+        ts = c.now()
+        status = "todo" if a.type != "epic" else "in-progress"
+        if a.type == "bug" and not a.assignee:
+            status = "backlog"   # untriaged until the lead assigns it
+        body = (
+            "## Description\n" + (a.body or "(to be written)") + "\n\n"
+            "## Comments\n\n"
+            f"## History\n- {ts} · {actor()} · created ({a.type}, {status})\n"
+        )
+        t = {
+            "key": key, "type": a.type, "title": a.title, "epic": a.epic or "",
+            "component": a.component or "", "status": status, "priority": a.priority,
+            "reporter": reporter(), "assignee": a.assignee or "", "links": a.links or "",
+            "created": ts, "updated": ts, "fixed_in": "", "verify": a.verify or "",
+            "_path": str(c.tickets_dir() / f"{key}-{slug(a.title)}.md"), "_body": body,
+        }
+        Path(t["_path"]).write_text(c.render_ticket(t))
+    print(key)
+    if a.type == "bug" and not a.assignee:
+        print(f"{key} is untriaged. Tell the lead: SendMessage to lead "
+              f"\"NEW BUG {key}: {a.title}\". The lead's next turn lists it either way.")
+
+
+def reporter() -> str:
+    ident = c.identity()
+    if not ident["name"]:
+        return "human"
+    sid = ""
+    for row in reversed(c.read_registry()):
+        if row.get("name") == ident["name"]:
+            sid = row.get("session_id", "")[:8]
+            break
+    return f"{ident['name']} (session {sid})" if sid else ident["name"]
+
+
+def check_done(t: dict, sha: str | None, verify: str | None) -> list[str]:
+    problems = []
+    if not sha:
+        problems.append("--sha is required to move a ticket to done")
+    else:
+        root = c.main_root()
+        full = c.git("rev-parse", "--verify", f"{sha}^{{commit}}", cwd=root)
+        if not full:
+            problems.append(f"{sha} is not a commit in this repository")
+        else:
+            main = c.config()["main_branch"]
+            if subprocess.run(["git", "merge-base", "--is-ancestor", full, main],
+                              cwd=root).returncode != 0:
+                problems.append(f"{sha[:10]} is not on {main} yet: merge first")
+    verify = verify or t.get("verify")
+    if not verify:
+        problems.append("--verify \"<command>\" is required (or set verify: on the ticket)")
+    elif not problems:
+        print(f"running verify: {verify}")
+        proc = subprocess.run(verify, shell=True, cwd=c.main_root())
+        if proc.returncode != 0:
+            problems.append(f"verify command failed (exit {proc.returncode})")
+    return problems
+
+
+def cmd_move(a) -> None:
+    t = get(a.key)
+    old, new = t.get("status", ""), a.status
+    if new not in c.STATUSES:
+        c.fail(f"unknown status {new}; one of {', '.join(c.STATUSES)}")
+    if new not in TRANSITIONS.get(old, set()):
+        c.fail(f"{t['key']}: {old} → {new} is not an allowed transition "
+               f"(allowed: {', '.join(sorted(TRANSITIONS.get(old, set())))})")
+    problems = []
+    if new == "in-progress":
+        if not t.get("assignee"):
+            problems.append("assign the ticket before starting it")
+        for kind, other in c.ticket_links(t):
+            if kind == "blocked-by":
+                o = c.find_ticket(other)
+                if o and o.get("status") != "done":
+                    problems.append(f"blocked by {other} ({o.get('status')}): move to blocked instead")
+    if new == "in-review":
+        who = t.get("assignee") or actor()
+        h = c.agentops_dir() / "handoffs" / who / f"{t['key']}.md"
+        if not h.exists():
+            problems.append(f"no handoff at {h} (the folder is the session name, not its id)")
+        else:
+            problems += [f"handoff {p}" for p in c.handoff_problems(h.read_text())]
+    if new == "done" and t.get("type") != "epic":
+        problems += check_done(t, a.sha, a.verify)
+    if new == "wontfix" and not a.reason:
+        problems.append("--reason is required for wontfix")
+    if problems:
+        c.fail(f"{t['key']} cannot move to {new}:\n  - " + "\n  - ".join(problems))
+    t["status"] = new
+    note = f"status {old} → {new}"
+    if new == "done" and a.sha:
+        t["fixed_in"] = a.sha
+        note += f"; fixed_in {a.sha[:10]}"
+    if a.verify:
+        t["verify"] = a.verify
+    if a.reason:
+        note += f"; reason: {a.reason}"
+    save(t, note)
+    print(f"{t['key']}: {note}")
+
+
+def cmd_assign(a) -> None:
+    t = get(a.key)
+    old = t.get("assignee") or "nobody"
+    t["assignee"] = a.name
+    moved = ""
+    if t.get("status") == "backlog":
+        t["status"] = "todo"
+        moved = "; status backlog → todo"
+    save(t, f"assignee {old} → {a.name}{moved}")
+    print(f"{t['key']} assigned to {a.name}. Notify them: SendMessage to {a.name} "
+          f"\"ASSIGNED {t['key']}: {t.get('title')}\"")
+
+
+def cmd_comment(a) -> None:
+    text = one_text(a.text, a.file, "comment")
+    if not text:
+        sys.exit("ticket: comment needs text, inline or with --file")
+    t = get(a.key)
+    text = text.replace("\n", "\n  ")  # later lines stay inside this comment's list item
+    line = f"- {c.now()} · {actor()} · {text}\n"
+    body = t.get("_body", "")
+    if "## Comments" in body:
+        head, _, rest = body.partition("## Comments\n")
+        nxt = rest.find("\n## ")
+        section, tail = (rest, "") if nxt == -1 else (rest[:nxt + 1], rest[nxt + 1:])
+        body = head + "## Comments\n" + section.rstrip("\n") + ("\n" if section.strip() else "") + line + "\n" + tail
+    else:
+        body += "\n## Comments\n" + line
+    t["_body"] = body
+    save(t, "commented")
+    print(f"{t['key']}: comment added")
+
+
+def cmd_link(a) -> None:
+    t = get(a.key)
+    other = get(a.other)
+    links = [l for l in (t.get("links") or "").split(";") if l.strip()]
+    links.append(f" {a.kind} {other['key']}")
+    t["links"] = ";".join(l.strip() for l in links)
+    save(t, f"link {a.kind} {other['key']}")
+    inverse = {"blocks": "blocked-by", "blocked-by": "blocks", "relates": "relates"}.get(a.kind)
+    if inverse:
+        olinks = [l for l in (other.get("links") or "").split(";") if l.strip()]
+        olinks.append(f"{inverse} {t['key']}")
+        other["links"] = ";".join(l.strip() for l in olinks)
+        save(other, f"link {inverse} {t['key']}")
+    print(f"{t['key']} {a.kind} {other['key']}")
+
+
+def cmd_show(a) -> None:
+    print(Path(get(a.key)["_path"]).read_text())
+
+
+def cmd_history(a) -> None:
+    body = get(a.key).get("_body", "")
+    print(body[body.find("## History"):] if "## History" in body else "(no history)")
+
+
+def filtered(a) -> list[dict]:
+    out = []
+    for t in c.all_tickets():
+        if a.status and t.get("status") != a.status:
+            continue
+        if a.assignee and t.get("assignee") != a.assignee:
+            continue
+        if a.epic and t.get("epic") != a.epic:
+            continue
+        if a.type and t.get("type") != a.type:
+            continue
+        if a.untriaged and not (t.get("type") == "bug" and t.get("status") == "backlog"):
+            continue
+        out.append(t)
+    return out
+
+
+def age(t: dict) -> str:
+    import datetime as dt
+    u = c.parse_time(t.get("updated", ""))
+    if not u:
+        return "?"
+    mins = int((dt.datetime.now().astimezone() - u).total_seconds() // 60)
+    return f"{mins}m" if mins < 120 else f"{mins // 60}h" if mins < 2880 else f"{mins // 1440}d"
+
+
+def cmd_list(a) -> None:
+    rows = filtered(a)
+    if not rows:
+        print("(no tickets)")
+        return
+    for t in rows:
+        print(f"{t['key']:8} {t.get('type',''):6} {t.get('status',''):12} {t.get('priority',''):8} "
+              f"{(t.get('assignee') or '—'):14} {age(t):>4}  {t.get('title','')}")
+
+
+def board_text() -> str:
+    tickets = [t for t in c.all_tickets() if t.get("type") != "epic"]
+    cols = ["backlog", "todo", "in-progress", "blocked", "in-review", "done"]
+    lines = [f"# Board — {c.now()}", ""]
+    for col in cols:
+        items = [t for t in tickets if t.get("status") == col]
+        lines.append(f"## {col} ({len(items)})")
+        for t in items:
+            lines.append(f"- {t['key']} · {t.get('title','')} · {t.get('assignee') or 'unassigned'} · {age(t)}")
+        lines.append("")
+    wont = [t for t in tickets if t.get("status") == "wontfix"]
+    if wont:
+        lines.append(f"## wontfix ({len(wont)})")
+        lines += [f"- {t['key']} · {t.get('title','')}" for t in wont]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_board(a) -> None:
+    text = board_text()
+    print(text)
+    if a.write:
+        (c.agentops_dir() / "board.md").write_text(text)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="ticket", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    n = sub.add_parser("new")
+    n.add_argument("--type", default="task", choices=["task", "bug", "chore", "spike", "epic"])
+    n.add_argument("--title", required=True)
+    n.add_argument("--epic"); n.add_argument("--component")
+    n.add_argument("--priority", default="medium", choices=["blocker", "high", "medium", "low"])
+    n.add_argument("--assignee"); n.add_argument("--links"); n.add_argument("--body")
+    n.add_argument("--body-file", help="read the description from this file, or - for stdin")
+    n.add_argument("--verify")
+    n.set_defaults(f=cmd_new)
+    m = sub.add_parser("move"); m.add_argument("key"); m.add_argument("status")
+    m.add_argument("--sha"); m.add_argument("--verify"); m.add_argument("--reason")
+    m.set_defaults(f=cmd_move)
+    s = sub.add_parser("assign"); s.add_argument("key"); s.add_argument("name"); s.set_defaults(f=cmd_assign)
+    s = sub.add_parser("comment"); s.add_argument("key"); s.add_argument("text", nargs="?")
+    s.add_argument("--file", help="read the comment from this file, or - for stdin"); s.set_defaults(f=cmd_comment)
+    s = sub.add_parser("link"); s.add_argument("key")
+    s.add_argument("kind", choices=["blocks", "blocked-by", "relates", "caused-by", "parent"])
+    s.add_argument("other"); s.set_defaults(f=cmd_link)
+    s = sub.add_parser("show"); s.add_argument("key"); s.set_defaults(f=cmd_show)
+    s = sub.add_parser("history"); s.add_argument("key"); s.set_defaults(f=cmd_history)
+    s = sub.add_parser("list")
+    for flag in ("--status", "--assignee", "--epic", "--type"):
+        s.add_argument(flag)
+    s.add_argument("--untriaged", action="store_true"); s.set_defaults(f=cmd_list)
+    s = sub.add_parser("board"); s.add_argument("--write", action="store_true"); s.set_defaults(f=cmd_board)
+    a = p.parse_args()
+    if getattr(a, "key", None):
+        a.key = a.key.upper()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()
