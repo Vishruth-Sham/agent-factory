@@ -40,11 +40,11 @@ def tmux(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
 def live_pane(name: str) -> str:
     """The tmux pane running `name`, or '' when it isn't running there (or tmux can't be reached,
     as from inside a Codex sandbox)."""
-    proc = tmux("list-panes", "-s", "-t", SESSION, "-F", "#{pane_id}\t#{@name}\t#{pane_dead}")
+    proc = tmux("list-panes", "-s", "-t", SESSION, "-F", c.tmux_format("pane_id", "pane_dead", "@name"))
     if proc.returncode != 0:
         return ""
     for line in proc.stdout.splitlines():
-        pid, pname, dead = (line.split("\t") + ["", "", ""])[:3]
+        pid, dead, pname = c.tmux_fields(line, 3)
         if pname == name and dead != "1":
             return pid
     return ""

@@ -398,6 +398,22 @@ def find_agent_pid() -> int | None:
     return None
 
 
+# Decision: `|` between the fields of a tmux -F format. tmux 3.8 prints a tab in a format as `_`, so
+# tab-separated pane lists came back as one field and no pane was found by name. Session and window
+# names here never hold `|` (session names are [A-Za-z0-9_.-]).
+TMUX_SEP = "|"
+
+
+def tmux_format(*fields: str) -> str:
+    """A list-panes -F format for these fields, e.g. tmux_format("pane_id", "@name")."""
+    return TMUX_SEP.join("#{" + f + "}" for f in fields)
+
+
+def tmux_fields(line: str, count: int) -> list[str]:
+    """One line of tmux_format output split back into `count` fields (missing ones are '')."""
+    return (line.split(TMUX_SEP, count - 1) + [""] * count)[:count]
+
+
 def tmux_set(option: str, value: str) -> None:
     """Set a pane option on this session's tmux pane, if it runs in one."""
     pane = os.environ.get("TMUX_PANE")

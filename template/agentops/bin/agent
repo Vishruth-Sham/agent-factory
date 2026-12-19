@@ -111,10 +111,11 @@ def style_session() -> None:
 
 
 def panes() -> list[dict]:
-    proc = tmux("list-panes", "-s", "-t", SESSION, "-F", "#{pane_id}\t#{window_name}\t#{@name}\t#{pane_dead}")
+    proc = tmux("list-panes", "-s", "-t", SESSION, "-F",
+                c.tmux_format("pane_id", "pane_dead", "window_name", "@name"))
     out = []
     for line in proc.stdout.splitlines():
-        pid, win, name, dead = (line.split("\t") + ["", "", "", ""])[:4]
+        pid, dead, win, name = c.tmux_fields(line, 4)
         out.append({"id": pid, "window": win, "name": name, "dead": dead == "1"})
     return out
 
@@ -175,6 +176,9 @@ def pin_name(pane_id: str, name: str) -> None:
     tmux("rename-window", "-t", pane_id, name)
     tmux("set", "-w", "-t", pane_id, "automatic-rename", "off")
     tmux("set", "-w", "-t", pane_id, "allow-rename", "off")
+    # Per window: the session-level setting in style_session does not reach windows created
+    # later (tmux 3.8), and a crashed session's window must stay, dead, so it can be seen and resumed.
+    tmux("set", "-w", "-t", pane_id, "remain-on-exit", "on")
     tmux("set", "-p", "-t", pane_id, "allow-set-title", "off")
     tmux("select-pane", "-t", pane_id, "-T", name)
 
