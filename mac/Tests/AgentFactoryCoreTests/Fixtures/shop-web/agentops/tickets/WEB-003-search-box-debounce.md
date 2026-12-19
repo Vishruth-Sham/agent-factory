@@ -9,8 +9,8 @@ reporter: human
 assignee: eng-search
 lead: lead-web
 links:
-created: 2026-12-19T20:31:06+05:30
-updated: 2026-12-19T20:31:06+05:30
+created: 2026-12-19T20:47:25+05:30
+updated: 2026-12-19T20:47:26+05:30
 fixed_in:
 verify:
 ---
@@ -20,6 +20,6 @@ verify:
 ## Comments
 
 ## History
-- 2026-12-19T20:31:06+05:30 · human · created (task, todo)
-- 2026-12-19T20:31:06+05:30 · human · assignee nobody → eng-search
-- 2026-12-19T20:31:06+05:30 · human · status todo → in-progress
+- 2026-12-19T20:47:25+05:30 · human · created (task, todo)
+- 2026-12-19T20:47:26+05:30 · human · assignee nobody → eng-search
+- 2026-12-19T20:47:26+05:30 · human · status todo → in-progress

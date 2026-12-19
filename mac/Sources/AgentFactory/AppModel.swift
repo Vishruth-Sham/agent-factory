@@ -1,0 +1,173 @@
+import AgentFactoryCore
+import AppKit
+import Foundation
+import Observation
+import UserNotifications
+
+enum Screen: String, CaseIterable, Identifiable, Hashable {
+    case overview = "Overview", teams = "Teams", board = "Board", assign = "Assign", notes = "Shared notes"
+    case messages = "Messages", sessions = "Sessions", standup = "Stand-up", start = "Start session"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .overview: "square.grid.2x2"
+        case .teams: "person.2"
+        case .board: "rectangle.split.3x1"
+        case .assign: "arrow.triangle.branch"
+        case .notes: "note.text"
+        case .messages: "bubble.left.and.bubble.right"
+        case .sessions: "terminal"
+        case .standup: "sun.max"
+        case .start: "plus.circle"
+        }
+    }
+}
+
+enum RightPane: Equatable { case none, inspector, terminal }
+
+/// Where the app is: which repo, which screen, what's selected, what's in the right-hand pane.
+@MainActor @Observable
+final class AppModel {
+    var repos: [RepoModel] = []
+    var selectedRepoID: URL?
+    var screen: Screen = .overview
+    var selectedTicket: String?            // ticket detail open
+    var selectedSession: String?           // session id/name with terminal or inspector
+    var rightPane: RightPane = .none
+    var landTicket: String?                // Land screen open for this key
+    var typeRequest: String?               // open this session's terminal in Type mode
+    var activity: [ActivityEntry] = []
+    var showActivity = false
+    var showSearch = false
+    var lastError: CommandError?
+    var composeTo: ComposeTarget?
+    var newTicketSheet = false
+    var startPreset: StartPreset?
+    var startupProblem: String?
+    let env: [String: String]
+    let tmuxPath: String?
+    let socket: String?
+    let prefs = Prefs()
+    let notifier = Notifier()
+
+    init() {
+        env = LoginEnvironment.capture()
+        tmuxPath = LoginEnvironment.which("tmux", env: env)
+        socket = ProcessInfo.processInfo.environment["AFAPP_TMUX_SOCKET"]
+        if tmuxPath == nil { startupProblem = "tmux" }
+        else if LoginEnvironment.which("python3", env: env) == nil { startupProblem = "python3" }
+        else if let t = tmuxPath, let v = TmuxBridge(tmux: t, session: "agents", env: env).version(), (v.major, v.minor) < (3, 2) {
+            startupProblem = "tmux-old"
+        }
+        notifier.app = self
+        var paths = prefs.repoPaths
+        if let extra = ProcessInfo.processInfo.environment["AFAPP_REPO"] { paths.insert(extra, at: 0) }
+        for p in paths { _ = addRepo(URL(fileURLWithPath: p), remember: false) }
+        selectedRepoID = repos.first?.id
+    }
+
+    var repo: RepoModel? { repos.first { $0.id == selectedRepoID } ?? repos.first }
+
+    /// A folder is valid when it is a git repo with agentops/bin/agent in its main checkout.
+    enum AddResult { case added(RepoModel), notGit, notInstalled(URL) }
+
+    func addRepo(_ url: URL, remember: Bool = true) -> AddResult {
+        let git = LoginEnvironment.which("git", env: env) ?? "/usr/bin/git"
+        let r = runProcess(git, ["-C", url.path, "rev-parse", "--path-format=absolute", "--git-common-dir"], env: env, timeout: 5)
+        guard r.ok else { return .notGit }
+        let main = URL(fileURLWithPath: r.out.trimmingCharacters(in: .whitespacesAndNewlines)).deletingLastPathComponent().standardizedFileURL
+        guard FileManager.default.fileExists(atPath: main.appendingPathComponent("agentops/bin/agent").path) else { return .notInstalled(main) }
+        if let existing = repos.first(where: { $0.root == main }) { selectedRepoID = existing.id; return .added(existing) }
+        let m = RepoModel(root: main, env: env, tmuxPath: tmuxPath, socket: socket)
+        m.app = self
+        repos.append(m)
+        selectedRepoID = m.id
+        if remember, !prefs.repoPaths.contains(main.path) { prefs.repoPaths.append(main.path) }
+        return .added(m)
+    }
+
+    func removeRepo(_ r: RepoModel) {
+        repos.removeAll { $0.id == r.id }
+        prefs.repoPaths.removeAll { $0 == r.root.path }
+        if selectedRepoID == r.id { selectedRepoID = repos.first?.id }
+    }
+
+    // MARK: navigation
+
+    func open(_ s: Screen) { screen = s; selectedTicket = nil; landTicket = nil }
+
+    func openTicket(_ key: String) { selectedTicket = key; landTicket = nil; if screen == .start { screen = .board } }
+
+    func openLand(_ key: String?) { landTicket = key ?? ""; selectedTicket = nil }
+
+    /// Clicking any agent anywhere opens its live terminal on the right.
+    func openTerminal(_ sessionID: String) {
+        selectedSession = sessionID
+        rightPane = .terminal
+    }
+
+    func openSession(_ sessionID: String) { screen = .sessions; selectedSession = sessionID; selectedTicket = nil; landTicket = nil }
+
+    func jumpToOldestNeed() {
+        guard let r = repo, let s = r.team.needsYou.first else { return }
+        if r.team.isLandAsk(s) { openLand(r.team.askedTicket(s, paneText: preview(s.name, in: r))) }
+        openTerminal(s.id)
+    }
+
+    func preview(_ name: String, in r: RepoModel) -> String? {
+        guard let p = r.pane(for: name), let t = r.tmux else { return nil }
+        return t.capture(p.paneId, lines: 40, escapes: false)
+    }
+
+    // MARK: needs-you, notifications
+
+    var needsYouCount: Int { repos.reduce(0) { $0 + $1.team.needsYou.count } }
+    var anyCrashed: Bool { repos.contains { !$0.team.crashed.isEmpty } }
+
+    func teamChanged(_ r: RepoModel, from old: Team, to new: Team) {
+        notifier.diff(r, old: old, new: new)
+    }
+}
+
+struct ComposeTarget: Identifiable {
+    var id: String { to }
+    var to: String
+    var ticket: String = ""
+    var text: String = ""
+}
+
+struct StartPreset: Identifiable {
+    let id = UUID()
+    var role: String = ""
+    var lead: String = ""
+    var ticket: String = ""
+    var name: String = ""
+}
+
+/// App preferences (UserDefaults). The harness's files are never copied here.
+@MainActor @Observable
+final class Prefs {
+    private let d = UserDefaults.standard
+    var repoPaths: [String] { didSet { d.set(repoPaths, forKey: "repos") } }
+    var notesSeen: String { didSet { d.set(notesSeen, forKey: "notesSeen") } }
+    var messagesSeen: String { didSet { d.set(messagesSeen, forKey: "messagesSeen") } }
+    var notify: [String: Bool] { didSet { d.set(notify, forKey: "notify") } }
+    var terminalFontSize: Double { didSet { d.set(terminalFontSize, forKey: "termFont") } }
+    var typeAutoReturnMinutes: Int { didSet { d.set(typeAutoReturnMinutes, forKey: "typeReturn") } }
+    var oneClickApprovals: Bool { didSet { d.set(oneClickApprovals, forKey: "oneClick") } }
+    var showMenuBar: Bool { didSet { d.set(showMenuBar, forKey: "menuBar") } }
+
+    static let notifyKinds = ["needs you", "crashed", "merged", "notes", "stale", "blocked", "untriaged"]
+
+    init() {
+        repoPaths = d.stringArray(forKey: "repos") ?? []
+        notesSeen = d.string(forKey: "notesSeen") ?? ""
+        messagesSeen = d.string(forKey: "messagesSeen") ?? ""
+        notify = (d.dictionary(forKey: "notify") as? [String: Bool])
+            ?? ["needs you": true, "crashed": true, "merged": true, "notes": true, "stale": false, "blocked": false, "untriaged": false]
+        terminalFontSize = d.object(forKey: "termFont") as? Double ?? 12
+        typeAutoReturnMinutes = d.object(forKey: "typeReturn") as? Int ?? 5
+        oneClickApprovals = d.bool(forKey: "oneClick")
+        showMenuBar = d.object(forKey: "menuBar") as? Bool ?? true
+    }
+}

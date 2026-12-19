@@ -109,7 +109,7 @@ struct Golden {
     }
     #expect(team.needsYou.map(\.name) == ["lead-web"])
     #expect(team.crashed.map(\.name) == ["qa"])
-    #expect(team.byName["s-human01"]?.displayName == "(you) s-huma")
+    #expect(team.byName["s-human01"]?.displayName == "you · s-human0")
 }
 
 @Test func brief() {

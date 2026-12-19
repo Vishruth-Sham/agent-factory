@@ -1,0 +1,226 @@
+import AgentFactoryCore
+import AppKit
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) var app
+    @Local private var slot = TerminalSlot()
+    @Environment(\.openWindow) var openWindow
+
+    var body: some View {
+        @Bindable var app = app
+        Group {
+            if let problem = app.startupProblem {
+                BlockingCard(problem: problem)
+            } else if let repo = app.repo {
+                NavigationSplitView {
+                    Sidebar(repo: repo).navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
+                } detail: {
+                    HSplitView {
+                        VStack(spacing: 0) {
+                            Breadcrumb(repo: repo)
+                            Divider()
+                            if !repo.reachable {
+                                EmptyCard(title: "Can’t reach \(repo.name)", message: "Last read \(repo.lastLoaded.formatted(date: .omitted, time: .shortened)).",
+                                          action: ("Locate…", { OpenRepo.run(app) }))
+                            } else {
+                                ScreenView(repo: repo)
+                            }
+                        }
+                        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                        if app.rightPane != .none {
+                            RightPaneView(repo: repo, slot: slot, popOut: { id in openWindow(id: "terminal", value: id) })
+                                .frame(minWidth: 420, idealWidth: 720, maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                }
+                .toolbar { Toolbar(repo: repo) }
+                .navigationTitle("")
+            } else {
+                NoRepoView()
+            }
+        }
+        .sheet(item: $app.composeTo) { t in if let r = app.repo { Composer(repo: r, target: t) } }
+        .sheet(isPresented: $app.newTicketSheet) { if let r = app.repo { NewTicketSheet(repo: r) } }
+        .sheet(isPresented: $app.showSearch) { if let r = app.repo { SearchSheet(repo: r) } }
+        .alert(item: $app.lastError) { e in
+            Alert(title: Text("A command failed"), message: Text("\(e.command)\n\n\(e.message)"),
+                  primaryButton: .default(Text("Retry")) { if let r = e.repo { Task { await r.run(e.retry) } } },
+                  secondaryButton: .cancel(Text("OK")))
+        }
+        .onChange(of: app.rightPane) { if app.rightPane != .terminal { slot.stop() } }
+    }
+}
+
+struct Toolbar: ToolbarContent {
+    @Environment(AppModel.self) var app
+    let repo: RepoModel
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Menu {
+                ForEach(app.repos) { r in
+                    Button("\(r.name) / \(r.mainBranch)") { app.selectedRepoID = r.id }
+                }
+                Divider()
+                Button("Open Repo…") { OpenRepo.run(app) }
+            } label: {
+                Text("\(repo.name) / \(repo.mainBranch)").font(Theme.body.weight(.semibold))
+            }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button { app.showSearch = true } label: { Label("Search ⌘K", systemImage: "magnifyingglass") }
+            primary
+            Button { app.rightPane = app.rightPane == .terminal ? .none : .terminal } label: {
+                Label("Terminal", systemImage: "terminal")
+            }.help("Show or hide the live terminal (⌘⌥T)")
+        }
+    }
+
+    @ViewBuilder var primary: some View {
+        if app.landTicket != nil {
+            EmptyView()
+        } else if app.selectedTicket != nil {
+            Button("Comment") { NotificationCenter.default.post(name: .focusComment, object: nil) }
+        } else {
+            switch app.screen {
+            case .board: Button("New ticket") { app.newTicketSheet = true }.buttonStyle(.borderedProminent).tint(Theme.accent)
+            case .start: EmptyView()
+            default: Button("+ Start session") { app.open(.start) }.buttonStyle(.borderedProminent).tint(Theme.accent)
+            }
+        }
+    }
+}
+
+extension Notification.Name { static let focusComment = Notification.Name("focusComment") }
+
+struct Breadcrumb: View {
+    @Environment(AppModel.self) var app
+    let repo: RepoModel
+    var body: some View {
+        HStack(spacing: 4) {
+            crumb(repo.root.deletingLastPathComponent().path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {}
+            sep; crumb(repo.name) { app.open(.overview) }
+            sep; crumb(app.screen.rawValue.lowercased()) { app.selectedTicket = nil; app.landTicket = nil }
+            if let t = app.selectedTicket { sep; crumb(t) {} }
+            if let l = app.landTicket { sep; crumb(l.isEmpty ? "land" : "land \(l)") {} }
+            Spacer()
+            if !repo.tmuxRunning {
+                Text("tmux: \(repo.snap.config.tmuxSession) not running").font(Theme.small).foregroundStyle(.secondary)
+            }
+        }
+        .font(Theme.small).padding(.horizontal, 14).padding(.vertical, 6)
+    }
+    var sep: some View { Text("/").foregroundStyle(.tertiary) }
+    func crumb(_ s: String, _ action: @escaping () -> Void) -> some View {
+        Button(s, action: action).buttonStyle(.plain).foregroundStyle(.secondary)
+    }
+}
+
+struct ScreenView: View {
+    @Environment(AppModel.self) var app
+    let repo: RepoModel
+    var body: some View {
+        if !repo.snap.harnessInstalled {
+            VStack(spacing: 10) {
+                EmptyCard(title: "agent-factory isn’t installed in this repo.")
+                CommandText(text: "python3 install.py \(repo.root.path) --prefix <KEY>")
+            }
+        } else if let key = app.landTicket {
+            LandView(repo: repo, key: key)
+        } else if let key = app.selectedTicket {
+            TicketDetail(repo: repo, key: key)
+        } else {
+            switch app.screen {
+            case .overview: OverviewView(repo: repo)
+            case .teams: TeamsView(repo: repo)
+            case .board: BoardView(repo: repo)
+            case .assign: AssignView(repo: repo)
+            case .notes: NotesView(repo: repo)
+            case .messages: MessagesView(repo: repo)
+            case .sessions: SessionsView(repo: repo)
+            case .standup: StandupView(repo: repo)
+            case .start: StartSessionView(repo: repo)
+            }
+        }
+    }
+}
+
+struct RightPaneView: View {
+    @Environment(AppModel.self) var app
+    let repo: RepoModel
+    let slot: TerminalSlot
+    let popOut: (String) -> Void
+    var body: some View {
+        switch app.rightPane {
+        case .terminal:
+            if let s = app.selectedSession {
+                TerminalPaneView(repo: repo, sessionID: s, slot: slot, popOut: { slot.stop(); popOut(s); app.rightPane = .none })
+            } else {
+                EmptyCard(title: "No session selected", message: "Click any agent to watch its terminal.")
+            }
+        case .inspector: Inspector(repo: repo)
+        case .none: EmptyView()
+        }
+    }
+}
+
+struct Inspector: View {
+    @Environment(AppModel.self) var app
+    let repo: RepoModel
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if let key = app.selectedTicket, let t = repo.snap.ticket(key) {
+                    Text(t.key).font(Theme.h2)
+                    Text(t.title).font(Theme.body)
+                    TicketFields(repo: repo, ticket: t)
+                } else if let id = app.selectedSession, let s = repo.team.byName[id] {
+                    Text(s.displayName).font(Theme.h2)
+                    StatusChip(status: s.status)
+                    SessionFacts(repo: repo, s: s)
+                } else {
+                    Text("Nothing selected").foregroundStyle(.secondary)
+                }
+            }.padding()
+        }
+    }
+}
+
+/// A terminal torn off into its own window.
+struct PoppedTerminal: View {
+    @Environment(AppModel.self) var app
+    let sessionID: String
+    @Local private var slot = TerminalSlot()
+    var body: some View {
+        Group {
+            if let r = app.repo { TerminalPaneView(repo: r, sessionID: sessionID, slot: slot) }
+        }
+        .frame(minWidth: 820, minHeight: 520)
+        .navigationTitle(title)
+        .onDisappear { slot.close() }
+    }
+    var title: String {
+        guard let r = app.repo, let s = r.team.byName[sessionID] else { return sessionID }
+        return [s.displayName, s.role, s.lead.isEmpty ? nil : "lead \(s.lead)", s.ticket.isEmpty ? nil : s.ticket, s.runtime]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+struct BlockingCard: View {
+    let problem: String
+    var body: some View {
+        switch problem {
+        case "tmux": EmptyCard(title: "tmux isn’t installed.", message: "The app needs tmux 3.2 or later on your PATH. Install it with Homebrew: brew install tmux")
+        case "tmux-old": EmptyCard(title: "tmux is too old.", message: "The live terminal needs tmux 3.2 or later (new-session -f). Upgrade with: brew upgrade tmux")
+        default: EmptyCard(title: "python3 isn’t installed.", message: "agent-factory’s scripts need python3 on your PATH. Install it from python.org or with Homebrew.")
+        }
+    }
+}
+
+struct NoRepoView: View {
+    @Environment(AppModel.self) var app
+    var body: some View {
+        EmptyCard(title: "Open a repo", message: "Choose a git repository that has agent-factory installed.",
+                  action: ("Open Repo…", { OpenRepo.run(app) }))
+    }
+}

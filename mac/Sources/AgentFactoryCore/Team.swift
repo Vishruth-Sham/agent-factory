@@ -56,7 +56,7 @@ public struct TeamSession: Identifiable, Equatable, Sendable, Hashable {
     public var model: String { row["model"] }
     public var effort: String { row["effort"] }
     public var lastAction: String { state.lastAction }
-    public var displayName: String { name.isEmpty ? "(you) \(sessionId.prefix(6))" : name }
+    public var displayName: String { name.isEmpty ? "you · \(sessionId.prefix(8))" : name }
     public var isLead: Bool { role == "lead" }
     public var isHuman: Bool { name.isEmpty }
 }

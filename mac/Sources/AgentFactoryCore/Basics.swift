@@ -35,22 +35,22 @@ public func fnmatch(_ name: String, _ pattern: String) -> Bool {
 }
 
 extension String {
-    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// `str.partition`: before, found, after.
-    func partition(_ sep: String) -> (String, Bool, String) {
+    public func partition(_ sep: String) -> (String, Bool, String) {
         guard let r = range(of: sep) else { return (self, false, "") }
         return (String(self[..<r.lowerBound]), true, String(self[r.upperBound...]))
     }
 
     /// Python `splitlines()` for \n text (no trailing empty line).
-    var lines: [String] {
+    public var lines: [String] {
         var out = components(separatedBy: "\n")
         if out.last == "" { out.removeLast() }
         return out.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
     }
 
-    func firstMatch(_ pattern: String, options: NSRegularExpression.Options = []) -> [String?]? {
+    public func firstMatch(_ pattern: String, options: NSRegularExpression.Options = []) -> [String?]? {
         guard let re = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
         let ns = self as NSString
         guard let m = re.firstMatch(in: self, range: NSRange(location: 0, length: ns.length)) else { return nil }
@@ -59,7 +59,7 @@ extension String {
         }
     }
 
-    func allMatches(_ pattern: String, options: NSRegularExpression.Options = []) -> [[String?]] {
+    public func allMatches(_ pattern: String, options: NSRegularExpression.Options = []) -> [[String?]] {
         guard let re = try? NSRegularExpression(pattern: pattern, options: options) else { return [] }
         let ns = self as NSString
         return re.matches(in: self, range: NSRange(location: 0, length: ns.length)).map { m in
@@ -69,11 +69,11 @@ extension String {
         }
     }
 
-    func matches(_ pattern: String, options: NSRegularExpression.Options = []) -> Bool {
+    public func matches(_ pattern: String, options: NSRegularExpression.Options = []) -> Bool {
         firstMatch(pattern, options: options) != nil
     }
 
-    func fullMatch(_ pattern: String) -> Bool { matches("^(?:\(pattern))$") }
+    public func fullMatch(_ pattern: String) -> Bool { matches("^(?:\(pattern))$") }
 }
 
 public func regexEscape(_ s: String) -> String { NSRegularExpression.escapedPattern(for: s) }

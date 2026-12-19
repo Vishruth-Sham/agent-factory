@@ -110,7 +110,7 @@ func screen(_ v: LocalProcessTerminalView) -> String {
     sleep(1.5)
     check("view session exists after attach (destroy-unattached didn't kill it)",
           tmux("has-session", "-t", watchName).code == 0)
-    check("SwiftTerm shows the agent's window", screen(tv).contains("eng-cart · WEB-012"),
+    check("SwiftTerm shows the agent's window", screen(tv).contains("eng-cart · WEB-002"),
           String(screen(tv).prefix(80)).replacingOccurrences(of: "\n", with: "⏎"))
     let after = tmux("display", "-p", "-t", "agents", "#{window_name}").out
     check("team session's current window didn't move", after == "dashboard", after)
@@ -127,7 +127,7 @@ func screen(_ v: LocalProcessTerminalView) -> String {
     // 3. Switching agents: select-window on the same view session, no re-attach.
     tmux("select-window", "-t", "\(watchName):\(search)")
     sleep(0.8)
-    check("switch to eng-search by select-window", screen(tv).contains("eng-search · WEB-015"))
+    check("switch to eng-search by select-window", screen(tv).contains("eng-search · WEB-003"))
     check("team session's current window still didn't move",
           tmux("display", "-p", "-t", "agents", "#{window_name}").out == "dashboard")
 
