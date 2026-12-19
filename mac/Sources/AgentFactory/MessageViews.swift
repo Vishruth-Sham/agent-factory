@@ -7,6 +7,7 @@ struct MentionField: View {
     @Binding var text: String
     var placeholder = ""
     var minHeight: CGFloat = 70
+    @FocusState private var editorFocused: Bool
 
     var query: String? {
         guard let m = text.range(of: "@([\\w.-]*)$", options: .regularExpression) else { return nil }
@@ -22,6 +23,10 @@ struct MentionField: View {
         VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text).font(Theme.body).frame(minHeight: minHeight, maxHeight: max(minHeight, 160))
+                    .focused($editorFocused)
+                    // Tab or Return picks the first match while the @ list is open
+                    .onKeyPress(.tab) { pickFirst() }
+                    .onKeyPress(.return, phases: .down) { press in press.modifiers.isEmpty ? pickFirst() : .ignored }
                     .scrollContentBackground(.hidden).padding(4)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.border))
@@ -30,9 +35,7 @@ struct MentionField: View {
             if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(candidates.prefix(6)) { s in
-                        Button {
-                            if let r = text.range(of: "@[\\w.-]*$", options: .regularExpression) { text.replaceSubrange(r, with: "@\(s.name) ") }
-                        } label: {
+                        Button { pick(s.name) } label: {
                             HStack {
                                 Text("@\(s.name)").font(Theme.body.weight(.medium))
                                 Text([s.role, s.lead].filter { !$0.isEmpty }.joined(separator: " · ")).font(Theme.small).foregroundStyle(.secondary)
@@ -49,6 +52,19 @@ struct MentionField: View {
                 Text("This repo’s agent-factory can’t send messages yet, so tags won’t reach anyone.").font(Theme.small).foregroundStyle(.orange)
             }
         }
+    }
+}
+
+extension MentionField {
+    /// Completes the @name being typed and puts the caret back in the editor, after the name.
+    func pick(_ name: String) {
+        if let r = text.range(of: "@[\\w.-]*$", options: .regularExpression) { text.replaceSubrange(r, with: "@\(name) ") }
+        editorFocused = true
+    }
+    func pickFirst() -> KeyPress.Result {
+        guard let first = candidates.first, query != nil else { return .ignored }
+        pick(first.name)
+        return .handled
     }
 }
 

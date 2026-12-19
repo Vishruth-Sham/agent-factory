@@ -29,7 +29,7 @@ struct ContentView: View {
                         }
                         .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
                         if app.rightPane != .none {
-                            RightPaneView(repo: repo, slot: slot, popOut: { id in openWindow(id: "terminal", value: id) })
+                            RightPaneView(repo: repo, slot: slot, popOut: { id in openWindow(id: "terminal", value: PopKey(repo: repo.root.path, session: id).raw) })
                                 .frame(minWidth: 420, idealWidth: 720, maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
@@ -49,6 +49,7 @@ struct ContentView: View {
                   secondaryButton: .cancel(Text("OK")))
         }
         .onChange(of: app.rightPane) { if app.rightPane != .terminal { slot.stop() } }
+        .onChange(of: app.selectedRepoID) { slot.stop() }
     }
 }
 
@@ -98,19 +99,19 @@ struct Breadcrumb: View {
     let repo: RepoModel
     var body: some View {
         HStack(spacing: 4) {
-            crumb(repo.root.deletingLastPathComponent().path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {}
-            sep; crumb(repo.name) { app.open(.overview) }
-            sep; crumb(app.screen.rawValue.lowercased()) { app.selectedTicket = nil; app.landTicket = nil }
+            crumb(repo.name) { app.open(.map) }
+                .help(repo.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+            sep; crumb(app.screen.rawValue) { app.selectedTicket = nil; app.landTicket = nil }
             if let t = app.selectedTicket { sep; crumb(t) {} }
-            if let l = app.landTicket { sep; crumb(l.isEmpty ? "land" : "land \(l)") {} }
+            if let l = app.landTicket { sep; crumb(l.isEmpty ? "Land" : "Land \(l)") {} }
             Spacer()
             if !repo.tmuxRunning {
-                Text("tmux: \(repo.snap.config.tmuxSession) not running").font(Theme.small).foregroundStyle(.secondary)
+                Text("Team not running (tmux session \(repo.snap.config.tmuxSession))").font(Theme.small).foregroundStyle(.secondary)
             }
         }
         .font(Theme.small).padding(.horizontal, 14).padding(.vertical, 6)
     }
-    var sep: some View { Text("/").foregroundStyle(.tertiary) }
+    var sep: some View { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary) }
     func crumb(_ s: String, _ action: @escaping () -> Void) -> some View {
         Button(s, action: action).buttonStyle(.plain).foregroundStyle(.secondary)
     }
@@ -131,6 +132,7 @@ struct ScreenView: View {
             TicketDetail(repo: repo, key: key)
         } else {
             switch app.screen {
+            case .map: MapView(repo: repo)
             case .overview: OverviewView(repo: repo)
             case .teams: TeamsView(repo: repo)
             case .board: BoardView(repo: repo)
@@ -187,21 +189,36 @@ struct Inspector: View {
 }
 
 /// A terminal torn off into its own window.
+/// A popped-out terminal's window value: the repo path and the session, so the window stays on its
+/// own repo's agent whichever repo the main window shows.
+struct PopKey {
+    let repo: String, session: String
+    var raw: String { repo + "\u{1F}" + session }
+    init(repo: String, session: String) { self.repo = repo; self.session = session }
+    init(raw: String) {
+        let p = raw.components(separatedBy: "\u{1F}")
+        if p.count == 2 { repo = p[0]; session = p[1] } else { repo = ""; session = raw }
+    }
+}
+
 struct PoppedTerminal: View {
     @Environment(AppModel.self) var app
-    let sessionID: String
+    let key: PopKey
     @Local private var slot = TerminalSlot()
+    init(sessionID raw: String) { key = PopKey(raw: raw) }
+    var repo: RepoModel? { key.repo.isEmpty ? app.repo : app.repos.first { $0.root.path == key.repo } }
     var body: some View {
         Group {
-            if let r = app.repo { TerminalPaneView(repo: r, sessionID: sessionID, slot: slot) }
+            if let r = repo { TerminalPaneView(repo: r, sessionID: key.session, slot: slot) }
+            else { EmptyCard(title: "Repo closed", message: "This terminal's repo is no longer open in the app.") }
         }
         .frame(minWidth: 820, minHeight: 520)
         .navigationTitle(title)
         .onDisappear { slot.close() }
     }
     var title: String {
-        guard let r = app.repo, let s = r.team.byName[sessionID] else { return sessionID }
-        return [s.displayName, s.role, s.lead.isEmpty ? nil : "lead \(s.lead)", s.ticket.isEmpty ? nil : s.ticket, s.runtime]
+        guard let r = repo, let s = r.team.byName[key.session] else { return key.session }
+        return [s.displayName, r.root.lastPathComponent, s.role, s.lead.isEmpty ? nil : "lead \(s.lead)", s.ticket.isEmpty ? nil : s.ticket, s.runtime]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

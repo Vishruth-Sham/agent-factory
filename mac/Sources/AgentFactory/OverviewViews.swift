@@ -58,7 +58,7 @@ struct Sidebar: View {
                 }
                 Spacer()
                 if app.needsYouCount > 0 {
-                    Button("\(app.needsYouCount) need you") { app.jumpToOldestNeed() }.buttonStyle(.borderless).fixedSize().foregroundStyle(Theme.accent).help("⌘J")
+                    Button(needYou(app.needsYouCount)) { app.jumpToOldestNeed() }.buttonStyle(.borderless).fixedSize().foregroundStyle(Theme.accent).help("⌘J")
                 }
             }
             .padding(10)
@@ -129,7 +129,7 @@ struct OverviewView: View {
         let team = repo.team
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                ScreenHeader(title: "Overview", subtitle: "\(team.live.count) sessions · \(team.needsYou.count) need you") { EmptyView() }
+                ScreenHeader(title: "Overview", subtitle: "\(plural(team.live.count, "session")) · \(needYou(team.needsYou.count))") { EmptyView() }
 
                 if team.sessions.isEmpty {
                     Card {
@@ -264,7 +264,7 @@ struct NeedsYouCard: View {
                     let counts = repo.snap.handoff(engineer: t.assignee, key: t.key)?.counts ?? [:]
                     Text("Land \(t.key) · \(t.title)").font(Theme.body.weight(.medium))
                     if !counts.isEmpty {
-                        Text("handoff: \(counts["passed"] ?? 0) passed · \(counts["failed"] ?? 0) failed · \(counts["skipped"] ?? 0) skipped")
+                        Text("Handoff: \(counts["passed"] ?? 0) passed · \(counts["failed"] ?? 0) failed · \(counts["skipped"] ?? 0) skipped")
                             .font(Theme.small).foregroundStyle(.secondary)
                     }
                 } else if team.isLandAsk(s) {
@@ -325,7 +325,7 @@ struct TeamsView: View {
         let team = repo.team
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                ScreenHeader(title: "Teams", subtitle: "\(team.leads.count) leads") {
+                ScreenHeader(title: "Teams", subtitle: plural(team.leads.count, "lead")) {
                     Button("+ Lead") { app.startPreset = StartPreset(role: "lead"); app.open(.start) }
                 }
                 ForEach(team.leads) { lead in
@@ -359,7 +359,7 @@ struct TeamsView: View {
                                 .font(Theme.body).contentShape(Rectangle()).onTapGesture { app.openTerminal(m.id) }
                             }
                             let free = team.engineers.filter { $0.free && $0.lead == lead.name }.map(\.name)
-                            Text("free: \(free.isEmpty ? "nobody" : free.joined(separator: ", "))").font(Theme.small).foregroundStyle(.secondary)
+                            Text(free.isEmpty ? "No free engineer" : "Free: \(free.joined(separator: ", "))").font(Theme.small).foregroundStyle(.secondary)
                         }
                     }
                 }

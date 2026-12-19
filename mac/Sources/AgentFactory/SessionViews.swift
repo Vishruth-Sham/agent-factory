@@ -27,7 +27,7 @@ struct SessionsView: View {
                     SessionHeader(repo: repo, s: s).padding(14)
                     if s.status == .crashed { CrashedCard(repo: repo, s: s).padding(.horizontal, 14) }
                     if case .stale(let m) = s.status {
-                        Card { Text("◷ No activity for \(m) minutes. Last action: \(s.lastAction)").font(Theme.body) }.padding(.horizontal, 14)
+                        Card { Text("◷ No activity for \(plural(m, "minute")). Last action: \(s.lastAction)").font(Theme.body) }.padding(.horizontal, 14)
                     }
                     Picker("", selection: $tab) {
                         Text("Terminal").tag("terminal"); Text("Log").tag("log"); Text("Activity").tag("activity")

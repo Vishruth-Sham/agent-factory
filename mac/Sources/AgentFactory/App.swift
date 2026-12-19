@@ -68,7 +68,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("i", modifiers: [.command, .option])
             Button("Open Team in iTerm") { if let r = app.repo { Task { await r.run(.agentOpen()) } } }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
-            Button("Open Terminal in New Window") { if let s = app.selectedSession { openWindow(id: "terminal", value: s) } }
+            Button("Open Terminal in New Window") { if let s = app.selectedSession, let r = app.repo { openWindow(id: "terminal", value: PopKey(repo: r.root.path, session: s).raw) } }
                 .disabled(app.selectedSession == nil)
         }
         CommandGroup(after: .windowArrangement) {

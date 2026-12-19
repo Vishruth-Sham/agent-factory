@@ -67,7 +67,13 @@ final class TerminalSlot {
         guard let repo, let tmux = repo.tmux, let agent, let pane = repo.pane(for: agent) else { return }
         stop()
         start(tmux: tmux, windowId: pane.windowId, env: repo.env)
-        if m == .type { view.window?.makeFirstResponder(view) }
+        if m == .type {
+            // after the new client attaches, so typing goes to the terminal at once
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, self.mode == .type else { return }
+                self.view.window?.makeFirstResponder(self.view)
+            }
+        }
     }
 
     private func start(tmux: TmuxBridge, windowId: String, env: [String: String]) {
@@ -145,7 +151,8 @@ struct PanePreview: NSViewRepresentable {
         }
         guard context.coordinator.last != lines else { return }
         context.coordinator.last = lines
-        t.feed(text: "\u{1b}[2J\u{1b}[3J\u{1b}[H" + lines.joined(separator: "\r\n"))
+        // a preview is read-only: no cursor box
+        t.feed(text: "\u{1b}[?25l\u{1b}[2J\u{1b}[3J\u{1b}[H" + lines.joined(separator: "\r\n"))
     }
 }
 

@@ -44,7 +44,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let first = !primed.contains(r.id)
         primed.insert(r.id)
         for s in new.sessions {
-            let sid = s.sessionId
+            let sid = "\(r.id.path)|\(s.sessionId)"  // per repo: ids and keys can repeat across repos
             // needs you: on entering the wait, then again at away-minutes
             if s.status.isWaiting {
                 if sentWaiting[sid] != s.state.since {
@@ -68,19 +68,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             } else if s.status != .crashed { sentCrash.remove(sid) }
             if case .stale(let m) = s.status, !sentStale.contains(sid) {
                 sentStale.insert(sid)
-                if !first, on("stale") { post(r, title: "\(s.displayName) is stale", body: "No activity for \(m) minutes.", info: ["session": s.id]) }
+                if !first, on("stale") { post(r, title: "\(s.displayName) is stale", body: "No activity for \(plural(m, "minute")).", info: ["session": s.id]) }
             } else if s.status == .working { sentStale.remove(sid) }
         }
         for t in new.snap.tickets {
-            if t.status == "done", !t.fixedIn.isEmpty, !sentDone.contains(t.key) {
-                sentDone.insert(t.key)
+            if t.status == "done", !t.fixedIn.isEmpty, !sentDone.contains("\(r.id.path)|\(t.key)") {
+                sentDone.insert("\(r.id.path)|\(t.key)")
                 if !first, old.snap.ticket(t.key)?.status != "done", on("merged") {
                     post(r, title: "✓ Merged into \(r.mainBranch)", body: "\(t.fixedIn.prefix(7)) · \(t.title)", info: ["screen": "board", "ticket": t.key])
                 }
             }
             for (flag, kind, cond) in [("blocked", "blocked", t.status == "blocked"),
                                        ("untriaged", "untriaged", t.type == "bug" && t.status == "backlog")] where cond {
-                let k = "\(t.key)|\(flag)"
+                let k = "\(r.id.path)|\(t.key)|\(flag)"
                 if !sentTicketFlags.contains(k) {
                     sentTicketFlags.insert(k)
                     if !first, on(kind) { post(r, title: "\(t.key) \(flag)", body: t.title, info: ["ticket": t.key]) }

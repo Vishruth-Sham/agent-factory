@@ -159,14 +159,14 @@ struct LandView: View {
             diffFiles = r.out.split(separator: "\n").map(String.init)
             let notOwned = diffFiles.filter { !repo.snap.ownership.owns(t.assignee, $0) }
             let prot = diffFiles.filter { repo.snap.config.isProtected($0) }
-            out.append(Check(ok: r.ok && notOwned.isEmpty, text: r.ok ? (notOwned.isEmpty ? "All \(diffFiles.count) changed files are owned by \(t.assignee)" : "Not owned by \(t.assignee): \(notOwned.joined(separator: ", "))") : "Couldn’t diff: \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"))
+            out.append(Check(ok: r.ok && notOwned.isEmpty, text: r.ok ? (notOwned.isEmpty ? (diffFiles.count == 1 ? "The changed file is owned by \(t.assignee)" : "All \(diffFiles.count) changed files are owned by \(t.assignee)") : "Not owned by \(t.assignee): \(notOwned.joined(separator: ", "))") : "Couldn’t diff: \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"))
             out.append(Check(ok: prot.isEmpty, text: prot.isEmpty ? "No protected paths changed" : "Protected: \(prot.joined(separator: ", "))"))
         }
         let branch = await repo.git(["rev-parse", "--abbrev-ref", "HEAD"])
         let status = await repo.git(["status", "--porcelain"])
         dirtyFiles = status.out.split(separator: "\n").map(String.init)
         let onMain = branch.out.trimmingCharacters(in: .whitespacesAndNewlines) == repo.mainBranch
-        out.append(Check(ok: onMain && dirtyFiles.isEmpty, text: !onMain ? "Main checkout is on \(branch.out.trimmingCharacters(in: .whitespacesAndNewlines)), not \(repo.mainBranch) (land refuses)" : (dirtyFiles.isEmpty ? "Main checkout is on \(repo.mainBranch) and clean" : "Main checkout has \(dirtyFiles.count) uncommitted changes")))
+        out.append(Check(ok: onMain && dirtyFiles.isEmpty, text: !onMain ? "Main checkout is on \(branch.out.trimmingCharacters(in: .whitespacesAndNewlines)), not \(repo.mainBranch) (land refuses)" : (dirtyFiles.isEmpty ? "Main checkout is on \(repo.mainBranch) and clean" : "Main checkout has \(plural(dirtyFiles.count, "uncommitted change"))")))
         out.append(Check(ok: !repo.snap.landLockHeld, text: repo.snap.landLockHeld ? "Another land is running (land.lock held)" : "land.lock is free"))
         checks = out
     }

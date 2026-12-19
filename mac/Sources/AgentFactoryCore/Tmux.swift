@@ -72,7 +72,7 @@ public struct TmuxBridge: Sendable {
     public func panes() -> [TmuxPane] {
         let f = ["#{pane_id}", "#{window_id}", "#{window_name}", "#{@name}", "#{@ticket}", "#{@status}",
                  "#{pane_dead}", "#{pane_dead_status}"].joined(separator: Self.sep)
-        let r = run(["list-panes", "-s", "-t", "=\(session)", "-F", f])
+        let r = run(["list-panes", "-s", "-t", "=\(session):", "-F", f])
         guard r.ok else { return [] }
         return r.out.lines.compactMap { line in
             let p = line.components(separatedBy: Self.sep)

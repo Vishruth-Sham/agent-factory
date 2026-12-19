@@ -215,5 +215,8 @@ private struct Prominent: ViewModifier {
 /// builds with the Command Line Tools alone.
 typealias Local<Value> = SwiftUI.State<Value>
 
+/// "1 needs you", "2 need you".
+func needYou(_ n: Int) -> String { "\(n) \(n == 1 ? "needs" : "need") you" }
+
 /// "1 engineer", "3 engineers".
 func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }

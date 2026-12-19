@@ -5,11 +5,12 @@ import Observation
 import UserNotifications
 
 enum Screen: String, CaseIterable, Identifiable, Hashable {
-    case overview = "Overview", teams = "Teams", board = "Board", assign = "Assign", notes = "Shared notes"
+    case map = "Agents", overview = "Overview", teams = "Teams", board = "Board", assign = "Assign", notes = "Shared notes"
     case messages = "Messages", sessions = "Sessions", standup = "Stand-up", start = "Start session"
     var id: String { rawValue }
     var icon: String {
         switch self {
+        case .map: "point.3.connected.trianglepath.dotted"
         case .overview: "square.grid.2x2"
         case .teams: "person.2"
         case .board: "rectangle.split.3x1"
@@ -29,8 +30,16 @@ enum RightPane: Equatable { case none, inspector, terminal }
 @MainActor @Observable
 final class AppModel {
     var repos: [RepoModel] = []
-    var selectedRepoID: URL?
-    var screen: Screen = .overview
+    /// Switching repos drops everything picked in the old one: session names, ticket keys and
+    /// terminals belong to one repo, and the next repo may have an agent with the same name.
+    var selectedRepoID: URL? {
+        didSet {
+            guard oldValue != selectedRepoID, oldValue != nil else { return }
+            selectedSession = nil; selectedTicket = nil; landTicket = nil; typeRequest = nil; composeTo = nil
+            if rightPane == .terminal { rightPane = .none }
+        }
+    }
+    var screen: Screen = .map
     var selectedTicket: String?            // ticket detail open
     var selectedSession: String?           // session id/name with terminal or inspector
     var rightPane: RightPane = .none

@@ -200,6 +200,7 @@ struct TicketDetail: View {
     @Local private var comment = ""
     @FocusState private var commentFocused: Bool
     @Local private var tagStatus: [String: String] = [:]
+    @Local private var newAgent: NewAgentRequest?
 
     var body: some View {
         if let t = repo.snap.ticket(key) {
@@ -229,6 +230,14 @@ struct TicketDetail: View {
                         }
                         MentionField(repo: repo, text: $comment, placeholder: "Comment… type @ to tag an agent")
                             .focused($commentFocused)
+                        ForEach(newNames, id: \.self) { n in
+                            HStack(spacing: 6) {
+                                Image(systemName: "person.badge.plus").foregroundStyle(Theme.accent)
+                                Text("No agent is called @\(n) yet.").font(Theme.small).foregroundStyle(.secondary)
+                                Button("Tag a new agent and assign \(t.key) to it") { newAgent = NewAgentRequest(name: n, ticket: t.key, comment: comment) }
+                                    .buttonStyle(.link).font(Theme.small.weight(.medium))
+                            }
+                        }
                         HStack {
                             ForEach(tagStatus.sorted(by: { $0.key < $1.key }), id: \.key) { n, s in Text("@\(n): \(s)").font(Theme.small).foregroundStyle(.secondary) }
                             Spacer()
@@ -248,9 +257,17 @@ struct TicketDetail: View {
                 ScrollView { TicketFields(repo: repo, ticket: t, editable: true).padding(14) }.frame(width: 270)
             }
             .onReceive(NotificationCenter.default.publisher(for: .focusComment)) { _ in commentFocused = true }
+            .sheet(item: $newAgent) { req in
+                NewAgentSheet(repo: repo, req: req) { posted in if posted { comment = "" } }
+            }
         } else {
             EmptyCard(title: "No ticket \(key)")
         }
+    }
+
+    /// Tagged names with no registry row and no pane: each can become a new agent on this ticket.
+    var newNames: [String] {
+        mentions(in: comment).filter { repo.team.byName[$0] == nil && repo.pane(for: $0) == nil && $0 != "you" }
     }
 
     func send(_ t: Ticket) async {
@@ -434,5 +451,177 @@ struct NewTicketSheet: View {
             }
         }
         .padding(20).frame(width: 540)
+    }
+}
+
+struct NewAgentRequest: Identifiable {
+    let name: String, ticket: String, comment: String
+    var id: String { name + "|" + ticket }
+}
+
+/// "Tag a new agent and assign KEY to it": comment, agent start, ticket assign, tell the lead, then
+/// watch the new pane for a minute. The comment goes on the ticket and the agent is told to read it,
+/// so it never travels on a command line.
+struct NewAgentSheet: View {
+    @Environment(\.dismiss) var dismiss
+    let repo: RepoModel
+    let req: NewAgentRequest
+    var onDone: (Bool) -> Void
+    @Local private var explicitRole = ""
+    @Local private var lead = ""
+    @Local private var model = ""
+    @Local private var effort = ""
+    @Local private var runtime = ""
+    @Local private var comment = ""
+    @Local private var steps: [(String, Bool?)] = []   // label, ok (nil = running)
+    @Local private var failure: String?
+    @Local private var busy = false
+    @Local private var done = false
+
+    var ticket: Ticket? { repo.snap.ticket(req.ticket) }
+    var inferred: String { repo.snap.roles.inferRole(req.name) }
+    var role: String { inferred.isEmpty ? explicitRole : inferred }
+    var defaults: RoleDefaults? { repo.snap.roles.byRole[role] }
+    var needsLead: Bool { role != "lead" }
+    var reassigning: String? { ticket.flatMap { $0.assignee.isEmpty || $0.assignee == req.name ? nil : $0.assignee } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New agent \(req.name) on \(req.ticket)").font(Theme.title)
+            if let t = ticket { Text(t.title).font(Theme.body).foregroundStyle(.secondary) }
+            Form {
+                if inferred.isEmpty {
+                    Picker("Role", selection: $explicitRole) {
+                        Text("Pick a role").tag("")
+                        ForEach(repo.snap.roles.byRole.keys.sorted(), id: \.self) { Text($0).tag($0) }
+                    }
+                } else {
+                    LabeledContent("Role", value: inferred)
+                }
+                if needsLead {
+                    Picker("Lead", selection: $lead) {
+                        Text("Pick a lead").tag("")
+                        ForEach(repo.team.allLeadNames, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                HStack {
+                    TextField("Model", text: $model, prompt: Text(defaults?.model ?? "default"))
+                    Picker("Effort", selection: $effort) {
+                        Text("Default (\(defaults?.effort ?? "-"))").tag("")
+                        ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                HStack(spacing: 6) {
+                    ForEach([("opus", "high"), ("sonnet", "medium"), ("haiku", "low")], id: \.0) { m, e in
+                        Button("\(m)·\(e)") { model = m; effort = e }.buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+                if repo.snap.roles.hasRuntimeColumn {
+                    Picker("Runtime", selection: $runtime) {
+                        Text("Default (\(defaults?.runtime ?? "claude"))").tag("")
+                        Text("Claude").tag("claude")
+                        Text("Codex").tag("codex").disabled(LoginEnvironment.which("codex", env: repo.env) == nil)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Your comment (posted on \(req.ticket); the new agent reads it first)").font(Theme.small).foregroundStyle(.secondary)
+                    TextEditor(text: $comment).font(Theme.body).frame(height: 80)
+                }
+            }
+            if let a = reassigning {
+                Text("\(req.ticket) is assigned to \(a). Starting \(req.name) reassigns it, and \(a) and its lead get a message saying so.")
+                    .font(Theme.small).foregroundStyle(.orange)
+            }
+            if needsLead && lead.isEmpty { Text("Pick the lead this agent reports to.").font(Theme.small).foregroundStyle(.secondary) }
+            if !steps.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(steps.enumerated()), id: \.offset) { _, st in
+                        HStack(spacing: 6) {
+                            Text(st.1 == nil ? "◔" : (st.1! ? "✓" : "✕")).foregroundStyle(st.1 == false ? .orange : .secondary)
+                            Text(st.0).font(Theme.small)
+                        }
+                    }
+                }
+            }
+            if let failure { Text(failure).font(Theme.small).foregroundStyle(.orange).textSelection(.enabled) }
+            HStack {
+                Spacer()
+                Button(done ? "Close" : "Cancel") { onDone(done); dismiss() }.keyboardShortcut(.cancelAction)
+                if !done {
+                    RunButton(title: failure == nil ? "Start and assign" : "Retry", prominent: true) { await run() }
+                        .disabled(busy || role.isEmpty || (needsLead && lead.isEmpty))
+                }
+            }
+        }
+        .padding(20).frame(width: 560)
+        .onAppear {
+            comment = req.comment
+            lead = ticket?.lead ?? ""
+            if lead.isEmpty, let only = repo.team.allLeadNames.first, repo.team.allLeadNames.count == 1 { lead = only }
+        }
+    }
+
+    func step(_ label: String, _ ok: Bool?) {
+        if let i = steps.lastIndex(where: { $0.0 == label }) { steps[i].1 = ok } else { steps.append((label, ok)) }
+    }
+
+    func run() async {
+        busy = true; failure = nil; steps = []
+        defer { busy = false }
+        let key = req.ticket, name = req.name
+        // 1. the comment, on the ticket (only once, even on Retry)
+        if !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !(ticket?.comments.contains { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == comment.trimmingCharacters(in: .whitespacesAndNewlines) } ?? false) {
+            step("Comment on \(key)", nil)
+            let r = await repo.run(.ticketComment(key, comment))
+            step("Comment on \(key)", r.ok)
+            guard r.ok else { failure = "Couldn’t comment: \(r.err.isEmpty ? r.out : r.err)"; return }
+        }
+        // 2. start the agent
+        var o = HarnessCommand.StartOptions()
+        o.name = name; o.ticket = key; o.model = model; o.effort = effort; o.runtime = runtime
+        if inferred.isEmpty { o.role = explicitRole }
+        if needsLead { o.lead = lead }
+        o.prompt = "Start on \(key). The human's instruction is the latest comment on the ticket: read it first."
+        step("Start \(name)", nil)
+        let started = await repo.run(.agentStart(o))
+        step("Start \(name)", started.ok)
+        guard started.ok else { failure = "Start failed: \((started.err.isEmpty ? started.out : started.err).trimmingCharacters(in: .whitespacesAndNewlines)). Nothing was assigned."; return }
+        // 3. assign at once: the agent's first move (to in-progress) needs an assignee
+        let previous = reassigning
+        step("Assign \(key) to \(name)", nil)
+        let assigned = await repo.run(.ticketAssign(key, name, lead: needsLead ? lead : nil))
+        step("Assign \(key) to \(name)", assigned.ok)
+        if !assigned.ok { failure = "Assign failed: \(assigned.err.isEmpty ? assigned.out : assigned.err)" }
+        // 4. tell the lead (and a replaced assignee)
+        if repo.snap.hasMsg {
+            if needsLead && !lead.isEmpty {
+                await repo.run(.msg(lead, "You have a new engineer, \(name), on \(key), started by the human.", ticket: key))
+            }
+            if let prev = previous {
+                await repo.run(.msg(prev, "\(key) is reassigned to \(name), started by the human. Stop work on it and hand over anything useful in a ticket comment.", ticket: key))
+            }
+            step("Tell \(lead.isEmpty ? "the team" : lead)", true)
+        }
+        // 5. watch the new pane for a minute
+        step("Watching \(name) start (up to 60 s)", nil)
+        for _ in 0..<30 {
+            try? await Task.sleep(for: .seconds(2))
+            repo.reload()
+            if let p = repo.pane(for: name), p.dead {
+                step("Watching \(name) start (up to 60 s)", false)
+                failure = "\(name) stopped right after starting\(p.deadStatus.map { " (exit \($0))" } ?? ""). Retry reuses its window. \(key) stays assigned to \(name)."
+                return
+            }
+            if repo.team.byName[name].map({ !$0.row.sessionId.isEmpty }) ?? false { break }
+        }
+        let rt = runtime.isEmpty ? (defaults?.runtime ?? "claude") : runtime
+        if rt != "codex", !(repo.team.byName[name].map { !$0.row.sessionId.isEmpty } ?? false), repo.pane(for: name)?.dead ?? true {
+            step("Watching \(name) start (up to 60 s)", false)
+            failure = "\(name) stopped right after starting: no session registered. Retry reuses its window. \(key) stays assigned to \(name)."
+            return
+        }
+        step("\(name) is running", true)
+        done = failure == nil
     }
 }

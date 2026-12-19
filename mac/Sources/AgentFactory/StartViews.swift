@@ -231,7 +231,7 @@ struct SettingsView: View {
             Form {
                 if let r = app.repo {
                     Section("Away threshold (agentops/away-minutes, shared with the CLI)") {
-                        Stepper("\(away) minutes before a wait turns into “needs you”", value: $away, in: 1...240)
+                        Stepper("\(plural(away, "minute")) before a wait turns into “needs you”", value: $away, in: 1...240)
                         Button("Save") { r.setAwayMinutes(away) }
                     }
                     Section("Project files (read-only here)") {
@@ -295,7 +295,7 @@ struct MenuBarContent: View {
                 ForEach(r.team.leads) { l in
                     let m = r.team.members(of: l.name)
                     let blocked = m.compactMap { r.team.openTicket(of: $0.name) }.filter { $0.status == "blocked" }.count
-                    Text("\(l.name) · \(m.count) engineers\(blocked > 0 ? " · \(blocked) blocked" : "")").font(Theme.small)
+                    Text("\(l.name) · \(plural(m.count, "engineer"))\(blocked > 0 ? " · \(blocked) blocked" : "")").font(Theme.small)
                 }
                 ForEach(r.team.sessions.filter { $0.status == .crashed || { if case .stale = $0.status { return true }; return false }($0) }) { s in
                     HStack {
