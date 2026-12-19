@@ -42,6 +42,7 @@ CLAUDE = shutil.which("claude") or "claude"
 CODEX = shutil.which("codex") or "codex"
 CLAUDE_MODELS = ("opus", "sonnet", "haiku")
 SESSION = c.tmux_session()  # tmux_session in agentops/config; one per repo
+TARGET = c.tmux_target(SESSION)  # exact match: a bare name would prefix-match another repo's session
 
 
 def tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -92,7 +93,7 @@ def ensure_worktree(name: str) -> Path:
 
 
 def session_exists() -> bool:
-    return tmux("has-session", "-t", SESSION).returncode == 0
+    return tmux("has-session", "-t", TARGET).returncode == 0
 
 
 def style_session() -> None:
@@ -106,12 +107,12 @@ def style_session() -> None:
         ("status-left-length", "20"),
         ("renumber-windows", "off"),
     ]:
-        tmux("set", "-t", SESSION, opt, val)
+        tmux("set", "-t", TARGET, opt, val)
     tmux("set", "-s", "focus-events", "on")  # Claude Code asks for it (server-wide, harmless)
 
 
 def panes() -> list[dict]:
-    proc = tmux("list-panes", "-s", "-t", SESSION, "-F",
+    proc = tmux("list-panes", "-s", "-t", TARGET, "-F",
                 c.tmux_format("pane_id", "pane_dead", "window_name", "@name"))
     out = []
     for line in proc.stdout.splitlines():
@@ -135,10 +136,10 @@ def ensure_session() -> None:
     """The session always starts with window 0 = dashboard."""
     if session_exists():
         if not pane_for("dashboard"):
-            proc = tmux("new-window", "-d", "-t", f"{SESSION}:0", "-n", "dashboard", "-c", str(c.main_root()),
+            proc = tmux("new-window", "-d", "-t", f"={SESSION}:0", "-n", "dashboard", "-c", str(c.main_root()),
                         "-P", "-F", "#{pane_id}", dashboard_cmd())
             if proc.returncode != 0:  # window 0 taken: append instead
-                proc = tmux("new-window", "-d", "-t", SESSION, "-n", "dashboard", "-c", str(c.main_root()),
+                proc = tmux("new-window", "-d", "-t", TARGET, "-n", "dashboard", "-c", str(c.main_root()),
                             "-P", "-F", "#{pane_id}", dashboard_cmd())
             tmux("set", "-p", "-t", proc.stdout.strip(), "@name", "dashboard")
             pin_name(proc.stdout.strip(), "dashboard")
@@ -163,7 +164,7 @@ def ensure_needs_me() -> None:
     if pane_for("needs-me"):
         return
     cmd = f"{shlex.quote(str(c.main_root() / 'agentops' / 'bin' / 'status'))} --needs-me --watch"
-    proc = tmux("new-window", "-d", "-t", SESSION, "-n", "needs-me", "-c", str(c.main_root()),
+    proc = tmux("new-window", "-d", "-t", TARGET, "-n", "needs-me", "-c", str(c.main_root()),
                 "-P", "-F", "#{pane_id}", cmd)
     tmux("set", "-p", "-t", proc.stdout.strip(), "@name", "needs-me")
     pin_name(proc.stdout.strip(), "needs-me")
@@ -187,7 +188,7 @@ def new_pane(name: str, cwd: Path, command: str) -> str:
     """Create a new window, named after the session, running `command`; returns its pane id.
     One window per session (each is its own iTerm tab)."""
     ensure_session()
-    proc = tmux("new-window", "-d", "-t", SESSION, "-n", name, "-c", str(cwd),
+    proc = tmux("new-window", "-d", "-t", TARGET, "-n", name, "-c", str(cwd),
                 "-P", "-F", "#{pane_id}", command)
     pid = proc.stdout.strip()
     tmux("set", "-p", "-t", pid, "@name", name)
@@ -469,9 +470,9 @@ def cmd_down(a) -> None:
     subprocess.run([str(root / "agentops/bin/transcripts"), "backup"])
     subprocess.run([str(root / "agentops/bin/report")])
     if session_exists():
-        tmux("detach-client", "-s", SESSION)
+        tmux("detach-client", "-s", TARGET)
     print(f"down: transcripts backed up, report written, tmux detached. Sessions keep running; "
-          f"`tmux kill-session -t {SESSION}` ends them.")
+          f"`tmux kill-session -t ={SESSION}` ends them.")
 
 
 def cmd_list(a) -> None:
@@ -494,14 +495,14 @@ def cmd_attach(a) -> None:
     # Outside iTerm, or with --plain, a normal tmux attach.
     iterm = os.environ.get("TERM_PROGRAM") == "iTerm.app" or "ITERM_SESSION_ID" in os.environ
     cc = ["-CC"] if iterm and not a.plain and not os.environ.get("TMUX") else []
-    os.execvp(TMUX, [TMUX, *cc, "attach", "-t", SESSION])
+    os.execvp(TMUX, [TMUX, *cc, "attach", "-t", TARGET])
 
 
 def cmd_open(a) -> None:
     """Open an iTerm window attached to the team, unless one is attached already."""
     if not session_exists():
         c.fail("nothing to open: run `agent up` first")
-    if (tmux("list-clients", "-t", SESSION).stdout or "").strip():
+    if (tmux("list-clients", "-t", TARGET).stdout or "").strip():
         print("already open in a terminal (switch to it; ⌘` cycles iTerm windows)")
         return
     if subprocess.run(["open", "-Ra", "iTerm"], capture_output=True).returncode != 0:  # any install location

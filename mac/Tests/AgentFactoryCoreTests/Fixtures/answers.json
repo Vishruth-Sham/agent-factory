@@ -1,0 +1,421 @@
+{
+ "away_minutes": 10,
+ "brief": "qa: crashed (no SessionEnd). Resume: agentops/bin/agent resume qa\nreview waiting: WEB-002 from eng-cart\nuntriaged: WEB-004 Checkout button double-submits\nblocked: WEB-005 (eng-api) on WEB-002",
+ "commits": [
+  "c66e048b57931452e1ab7eb30d8dbf11041e688b"
+ ],
+ "config": {
+  "codex_approval": "on-request",
+  "codex_hook_trust": "bypass",
+  "codex_model": "",
+  "codex_network": "yes",
+  "codex_sandbox": "workspace-write",
+  "main_branch": "main",
+  "protected": "vendor/*",
+  "remote": "origin",
+  "ticket_prefix": "WEB",
+  "tmux_session": "agents-shop-web"
+ },
+ "engineers": [
+  {
+   "busy": [
+    "WEB-002"
+   ],
+   "free": false,
+   "lead": "lead-web",
+   "name": "eng-cart",
+   "since": "2026-12-19T20:47:26+05:30",
+   "state": "idle"
+  },
+  {
+   "busy": [
+    "WEB-003"
+   ],
+   "free": false,
+   "lead": "lead-web",
+   "name": "eng-search",
+   "since": "2026-12-19T20:47:26+05:30",
+   "state": "working"
+  },
+  {
+   "busy": [
+    "WEB-005"
+   ],
+   "free": false,
+   "lead": "lead-api",
+   "name": "eng-api",
+   "since": "2026-12-19T20:47:26+05:30",
+   "state": "idle"
+  },
+  {
+   "busy": [],
+   "free": true,
+   "lead": "lead-web",
+   "name": "eng-pay",
+   "since": "2026-12-19T20:47:26+05:30",
+   "state": "idle"
+  },
+  {
+   "busy": [],
+   "free": false,
+   "lead": "lead-web",
+   "name": "eng-old",
+   "since": "2026-12-19T20:47:26+05:30",
+   "state": "ended"
+  }
+ ],
+ "handoff_problems": {
+  "WEB-002": [],
+  "WEB-003": [
+   "COMMIT: must be the full 40-character SHA",
+   "RESULT: paste the runner's own summary line with counts (the VERIFY RESULT line from scripts/verify)"
+  ]
+ },
+ "inbox": {
+  "eng-search": [
+   {
+    "at": "2026-12-19T20:47:26+05:30",
+    "from": "human",
+    "text": "keep the debounce under 200 ms",
+    "ticket": "WEB-003"
+   }
+  ]
+ },
+ "infer_role": {
+  "cto": "cto",
+  "eng-": "engineer",
+  "eng-cart": "engineer",
+  "lead": "lead",
+  "lead-web": "lead",
+  "lead2": "lead",
+  "ops-x": "ops",
+  "qa": "qa",
+  "qa-2": "qa",
+  "scrum-master": "scrum-master",
+  "weird": ""
+ },
+ "is_protected": {
+  "src/a.js": false,
+  "src/vendor/a.js": false,
+  "vendor": false,
+  "vendor/a.js": true
+ },
+ "latest_by_name": {
+  "eng-api": "s-api01",
+  "eng-cart": "s-cart01",
+  "eng-old": "s-old001",
+  "eng-pay": "s-pay01",
+  "eng-search": "s-search1",
+  "lead-api": "s-leadapi",
+  "lead-web": "s-leadweb",
+  "qa": "s-qa0001",
+  "scrum-master": "s-scrum1"
+ },
+ "lead_of": {
+  "eng-api": "lead-api",
+  "eng-cart": "lead-web",
+  "eng-pay": "lead-web",
+  "eng-search": "lead-web",
+  "lead-web": "",
+  "qa": ""
+ },
+ "leads": [
+  "lead-web",
+  "lead-api"
+ ],
+ "links": {
+  "WEB-001": [],
+  "WEB-002": [
+   [
+    "blocks",
+    "WEB-005"
+   ]
+  ],
+  "WEB-003": [],
+  "WEB-004": [],
+  "WEB-005": [
+   [
+    "blocked-by",
+    "WEB-002"
+   ]
+  ],
+  "WEB-006": [],
+  "WEB-007": [],
+  "WEB-008": []
+ },
+ "notes": [
+  {
+   "at": "2026-12-19T20:47:26+05:30",
+   "text": "Discounts are per line, not per order.\nSee docs/prices.csv.",
+   "ticket": "WEB-002",
+   "who": "eng-cart"
+  },
+  {
+   "at": "2026-12-19T20:47:26+05:30",
+   "text": "Search API returns 429 under load.",
+   "ticket": "",
+   "who": "eng-search"
+  },
+  {
+   "at": "2026-12-19T20:47:26+05:30",
+   "text": "Filed WEB-004: checkout double-submits on slow networks.",
+   "ticket": "WEB-004",
+   "who": "qa"
+  }
+ ],
+ "owns": {
+  "eng-cart agentops/tickets/x.md": true,
+  "eng-cart src/cart/total.js": true,
+  "eng-cart vendor/a.js": true,
+  "lead-web agentops/tickets/x.md": true,
+  "lead-web src/cart/total.js": true,
+  "lead-web vendor/a.js": true
+ },
+ "registry_rows": 11,
+ "repo": "shop-web",
+ "roles": {
+  "cto": {
+   "effort": "high",
+   "model": "opus",
+   "runtime": "claude",
+   "worktree": false
+  },
+  "debug": {
+   "effort": "medium",
+   "model": "opus",
+   "runtime": "claude",
+   "worktree": false
+  },
+  "engineer": {
+   "effort": "medium",
+   "model": "opus",
+   "runtime": "claude",
+   "worktree": true
+  },
+  "lead": {
+   "effort": "medium",
+   "model": "opus",
+   "runtime": "claude",
+   "worktree": false
+  },
+  "ops": {
+   "effort": "medium",
+   "model": "opus",
+   "runtime": "claude",
+   "worktree": true
+  },
+  "qa": {
+   "effort": "medium",
+   "model": "opus",
+   "runtime": "claude",
+   "worktree": false
+  },
+  "scrum-master": {
+   "effort": "medium",
+   "model": "sonnet",
+   "runtime": "claude",
+   "worktree": false
+  }
+ },
+ "status_states": {
+  "eng-api": "idle",
+  "eng-cart": "idle",
+  "eng-old": "ended",
+  "eng-pay": "idle",
+  "eng-search": "working",
+  "lead-api": "idle",
+  "lead-web": "waiting for you",
+  "qa": "dead (crashed)",
+  "s-human01": "idle",
+  "scrum-master": "idle"
+ },
+ "ticket_bodies": {
+  "WEB-001": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (epic, in-progress)\n",
+  "WEB-002": "## Description\nGoal. Apply line discounts before summing.\n\nAcceptance:\n- totals match the price sheet\n\n## Comments\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 Use the price sheet in docs/prices.csv.\n  @eng-cart check rounding.\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 assignee nobody \u2192 eng-cart\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 status todo \u2192 in-progress\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 commented\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 link blocks WEB-005\n- 2026-12-19T20:47:26+05:30 \u00b7 eng-cart \u00b7 status in-progress \u2192 in-review\n",
+  "WEB-003": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 assignee nobody \u2192 eng-search\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 status todo \u2192 in-progress\n",
+  "WEB-004": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (bug, backlog)\n",
+  "WEB-005": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 assignee nobody \u2192 eng-api\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 link blocked-by WEB-002\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 status todo \u2192 blocked\n",
+  "WEB-006": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (chore, todo)\n",
+  "WEB-007": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (spike, todo)\n",
+  "WEB-008": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 status todo \u2192 wontfix; reason: banner removed by marketing\n"
+ },
+ "tickets": {
+  "WEB-001": {
+   "assignee": "",
+   "component": "",
+   "created": "2026-12-19T20:47:25+05:30",
+   "epic": "",
+   "fixed_in": "",
+   "key": "WEB-001",
+   "lead": "lead-web",
+   "links": "",
+   "priority": "medium",
+   "reporter": "human",
+   "status": "in-progress",
+   "title": "Checkout v2",
+   "type": "epic",
+   "updated": "2026-12-19T20:47:25+05:30",
+   "verify": ""
+  },
+  "WEB-002": {
+   "assignee": "eng-cart",
+   "component": "cart",
+   "created": "2026-12-19T20:47:25+05:30",
+   "epic": "WEB-001",
+   "fixed_in": "",
+   "key": "WEB-002",
+   "lead": "lead-web",
+   "links": "blocks WEB-005",
+   "priority": "high",
+   "reporter": "human",
+   "status": "in-review",
+   "title": "Cart total ignores discounts",
+   "type": "task",
+   "updated": "2026-12-19T20:47:26+05:30",
+   "verify": ""
+  },
+  "WEB-003": {
+   "assignee": "eng-search",
+   "component": "",
+   "created": "2026-12-19T20:47:25+05:30",
+   "epic": "",
+   "fixed_in": "",
+   "key": "WEB-003",
+   "lead": "lead-web",
+   "links": "",
+   "priority": "medium",
+   "reporter": "human",
+   "status": "in-progress",
+   "title": "Search box debounce",
+   "type": "task",
+   "updated": "2026-12-19T20:47:26+05:30",
+   "verify": ""
+  },
+  "WEB-004": {
+   "assignee": "",
+   "component": "",
+   "created": "2026-12-19T20:47:25+05:30",
+   "epic": "",
+   "fixed_in": "",
+   "key": "WEB-004",
+   "lead": "",
+   "links": "",
+   "priority": "medium",
+   "reporter": "qa",
+   "status": "backlog",
+   "title": "Checkout button double-submits",
+   "type": "bug",
+   "updated": "2026-12-19T20:47:25+05:30",
+   "verify": ""
+  },
+  "WEB-005": {
+   "assignee": "eng-api",
+   "component": "",
+   "created": "2026-12-19T20:47:25+05:30",
+   "epic": "",
+   "fixed_in": "",
+   "key": "WEB-005",
+   "lead": "lead-api",
+   "links": "blocked-by WEB-002",
+   "priority": "blocker",
+   "reporter": "human",
+   "status": "blocked",
+   "title": "Rate-limit the orders API",
+   "type": "task",
+   "updated": "2026-12-19T20:47:26+05:30",
+   "verify": ""
+  },
+  "WEB-006": {
+   "assignee": "",
+   "component": "",
+   "created": "2026-12-19T20:47:25+05:30",
+   "epic": "",
+   "fixed_in": "",
+   "key": "WEB-006",
+   "lead": "lead-api",
+   "links": "",
+   "priority": "low",
+   "reporter": "human",
+   "status": "todo",
+   "title": "Bump test runner",
+   "type": "chore",
+   "updated": "2026-12-19T20:47:25+05:30",
+   "verify": ""
+  },
+  "WEB-007": {
+   "assignee": "",
+   "component": "",
+   "created": "2026-12-19T20:47:25+05:30",
+   "epic": "",
+   "fixed_in": "",
+   "key": "WEB-007",
+   "lead": "lead-web",
+   "links": "",
+   "priority": "medium",
+   "reporter": "human",
+   "status": "todo",
+   "title": "Payment provider options",
+   "type": "spike",
+   "updated": "2026-12-19T20:47:25+05:30",
+   "verify": ""
+  },
+  "WEB-008": {
+   "assignee": "",
+   "component": "",
+   "created": "2026-12-19T20:47:25+05:30",
+   "epic": "",
+   "fixed_in": "",
+   "key": "WEB-008",
+   "lead": "lead-web",
+   "links": "",
+   "priority": "medium",
+   "reporter": "human",
+   "status": "wontfix",
+   "title": "Old promo banner",
+   "type": "task",
+   "updated": "2026-12-19T20:47:26+05:30",
+   "verify": ""
+  }
+ },
+ "transitions": {
+  "backlog": [
+   "blocked",
+   "in-progress",
+   "todo",
+   "wontfix"
+  ],
+  "blocked": [
+   "in-progress",
+   "todo",
+   "wontfix"
+  ],
+  "done": [
+   "in-progress"
+  ],
+  "in-progress": [
+   "blocked",
+   "in-review",
+   "todo",
+   "wontfix"
+  ],
+  "in-review": [
+   "done",
+   "in-progress",
+   "wontfix"
+  ],
+  "todo": [
+   "backlog",
+   "blocked",
+   "in-progress",
+   "wontfix"
+  ],
+  "wontfix": [
+   "todo"
+  ]
+ },
+ "waiting_tickets": [
+  "WEB-004",
+  "WEB-007",
+  "WEB-006"
+ ]
+}

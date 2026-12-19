@@ -1,0 +1,12 @@
+started_at	ended_at	name	role	session_id	source	ticket	model	effort	cwd	branch	transcript_path	parent	lead	runtime
+2026-01-01T09:00:00+00:00	2026-01-01T10:00:00+00:00	eng-cart	engineer	s-cart00	startup	WEB-002	sonnet	medium	/REPO	main			lead-web	claude
+2026-12-19T20:47:26+05:30		lead-web	lead	s-leadweb	startup		opus	high	/REPO	main				claude
+2026-12-19T20:47:26+05:30		lead-api	lead	s-leadapi	startup		opus	high	/REPO	main				codex
+2026-12-19T20:47:26+05:30		eng-cart	engineer	s-cart01	startup	WEB-002	sonnet	medium	/REPO	main			lead-web	claude
+2026-12-19T20:47:26+05:30		eng-search	engineer	s-search1	startup	WEB-003	sonnet	medium	/REPO	main			lead-web	claude
+2026-12-19T20:47:26+05:30		eng-api	engineer	s-api01	startup	WEB-005	sonnet	medium	/REPO	main			lead-api	codex
+2026-12-19T20:47:26+05:30		eng-pay	engineer	s-pay01	startup		sonnet	medium	/REPO	main			lead-web	claude
+2026-12-19T20:47:26+05:30		qa	qa	s-qa0001	startup		sonnet	medium	/REPO	main				claude
+2026-12-19T20:47:26+05:30		scrum-master	scrum-master	s-scrum1	startup		sonnet	medium	/REPO	main				claude
+2026-12-19T20:47:26+05:30	2026-12-19T20:47:26+05:30	eng-old	engineer	s-old001	startup		sonnet	medium	/REPO	main			lead-web	claude
+2026-12-19T20:47:26+05:30			human	s-human01	startup		sonnet	medium	/REPO	main				claude

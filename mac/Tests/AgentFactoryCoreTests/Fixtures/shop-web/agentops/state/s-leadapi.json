@@ -1,0 +1,15 @@
+{
+ "session_id": "s-leadapi",
+ "name": "lead-api",
+ "role": "lead",
+ "ticket": "",
+ "state": "idle",
+ "since": "2026-12-19T20:47:26+05:30",
+ "pid": 1,
+ "last_action": "Bash agentops/bin/ticket list",
+ "notes_seen": "",
+ "asked_tool": "",
+ "asked_command": "",
+ "asked_ticket": "",
+ "updated_at": "2026-12-19T20:47:26+05:30"
+}

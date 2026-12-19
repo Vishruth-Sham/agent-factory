@@ -1,0 +1,2 @@
+# Extra folders whose Claude Code sessions belong to this project (besides the repo and its worktrees).
+# One absolute path per line.
