@@ -41,60 +41,88 @@ struct LandView: View {
 
     var body: some View {
         let k = effectiveKey
+        let ticket = repo.snap.ticket(k)
+        let lead = ticket == nil ? nil : asker
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if let t = repo.snap.ticket(k) {
-                    let lead = asker
-                    Text(lead.map { "\($0.name) asks to land \(t.key)" } ?? "\(t.lead.isEmpty ? "The lead" : t.lead) hasn’t asked to land this yet")
-                        .font(Theme.small).foregroundStyle(.secondary)
-                    Text("Land \(t.key) into \(repo.mainBranch)?").font(Theme.title)
-                    Text(t.title).font(Theme.body)
+            VStack(alignment: .leading, spacing: Space.l) {
+                if let t = ticket {
+                    header(t, lead: lead)
                     outcome(t)
-                    Card {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Pre-checks").font(Theme.h2)
-                            ForEach(checks) { c in
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(c.ok == nil ? "·" : (c.ok! ? "✓" : "✕")).foregroundStyle(c.ok == false ? Color.orange : Color.secondary)
-                                    Text(c.text).font(Theme.body)
-                                }
-                            }
-                            if !dirtyFiles.isEmpty {
-                                Button(showFiles ? "Hide files" : "Show files") { showFiles.toggle() }.buttonStyle(.borderless)
-                                if showFiles { Text(dirtyFiles.joined(separator: "\n")).font(Theme.mono) }
-                            }
-                        }
-                    }
-                    Card {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("What happens after yes").font(Theme.h2)
-                            Text("land reruns the handoff’s tests at that commit, compares the counts with the handoff, repeats the ownership and protected-path checks, and refuses on any failure. Your yes is safe even if a pre-check above has gone stale.")
-                                .font(Theme.body).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let hint { Text(hint).font(Theme.body.weight(.medium)).foregroundStyle(Theme.accent) }
-                    HStack {
-                        if let lead {
-                            Button("Yes, land it") { answer(lead, accept: true) }.buttonStyle(.primary)
-                            Button("Not yet") { answer(lead, accept: false) }
-                        } else if t.status == "in-review" {
-                            Text("\(t.lead.isEmpty ? "The lead" : t.lead) hasn’t asked to land this yet.").foregroundStyle(.secondary)
-                            if !t.lead.isEmpty {
-                                Button("Message lead") { app.composeTo = ComposeTarget(to: t.lead, ticket: t.key, text: "Please review and land \(t.key).") }
-                            }
-                        }
-                        Button("Open ticket") { app.openTicket(t.key) }
-                    }
-                } else if let lead = repo.team.leads.first(where: { repo.team.isLandAsk($0) }) {
-                    Text("\(lead.name) asks to land a ticket").font(Theme.title)
-                    if let p = repo.pane(for: lead.name), let tm = repo.tmux { PanePreview(text: tm.capture(p.paneId)).frame(height: 260) }
-                    Button("Open terminal") { app.openTerminal(lead.id) }
+                    checksCard
+                    afterYesCard
+                    if let hint { Text(hint).font(Theme.label).foregroundStyle(Theme.accentText) }
+                    actions(t, lead: lead)
+                } else if let l = repo.team.leads.first(where: { repo.team.isLandAsk($0) }) {
+                    Text("\(l.name) asks to land a ticket").font(Theme.titleFont)
+                    Button("Open terminal") { app.openTerminal(l.id) }.buttonStyle(.primary)
                 } else {
-                    EmptyCard(title: "No ticket to land", message: "Open Land from a Needs you card or an in-review ticket.")
+                    EmptyCard(title: "No ticket to land", message: "Open Land from a waiting lead or an in-review ticket.")
                 }
-            }.padding(18)
+            }
+            .frame(maxWidth: 760, alignment: .leading)
+            .padding(Space.xl)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: "\(k)|\(repo.lastLoaded.timeIntervalSince1970)") { await runChecks(k) }
+        .task(id: k) { await runChecks(k) }
+        .onChange(of: repo.lastLoaded) { Task { await runChecks(k) } }
+    }
+
+    func header(_ t: Ticket, lead: TeamSession?) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(spacing: Space.s) {
+                if let lead { StatusDot(status: lead.status, size: 7) }
+                Text(lead.map { "\($0.name) asks to land \(t.key)" } ?? "\(t.lead.isEmpty ? "The lead" : t.lead) hasn’t asked to land this yet")
+                    .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            }
+            Text("Land \(t.key) into \(repo.mainBranch)?").font(Theme.display)
+            HStack(spacing: Space.s) {
+                TicketKey(key: t.key)
+                Text(t.title).font(Theme.bodyFont).foregroundStyle(Theme.textSecondary)
+            }
+        }
+    }
+
+    var checksCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text("Pre-checks").font(Theme.headline)
+                if checks.isEmpty { Text("Checking…").font(Theme.caption).foregroundStyle(Theme.textTertiary) }
+                ForEach(Array(checks.enumerated()), id: \.offset) { _, c in
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                        Image(systemName: c.ok == nil ? "circle" : (c.ok! ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(c.ok == false ? Color.dyn(0xE2B54C, 0xB7861C) : (c.ok == true ? Color.dyn(0x4CB782, 0x3A9E6C) : Theme.textTertiary))
+                        Text(c.text).font(Theme.bodyFont)
+                    }
+                }
+                if !dirtyFiles.isEmpty {
+                    Button(showFiles ? "Hide files" : "Show files") { showFiles.toggle() }.buttonStyle(.ghost)
+                    if showFiles { Text(dirtyFiles.joined(separator: "\n")).font(Theme.mono).textSelection(.enabled) }
+                }
+            }
+        }
+    }
+
+    var afterYesCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("What happens after yes").font(Theme.headline)
+                Text("land reruns the handoff’s tests at that commit, compares the counts with the handoff, repeats the ownership and protected-path checks, and refuses on any failure. Your yes is safe even if a pre-check above has gone stale.")
+                    .font(Theme.bodyFont).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    func actions(_ t: Ticket, lead: TeamSession?) -> some View {
+        HStack(spacing: Space.s) {
+            if let lead {
+                Button("Yes, land it") { answer(lead, accept: true) }.buttonStyle(.primary)
+                Button("Not yet") { answer(lead, accept: false) }.buttonStyle(.ghost)
+            } else if t.status == "in-review", !t.lead.isEmpty {
+                Button("Message \(t.lead)") { app.composeTo = ComposeTarget(to: t.lead, ticket: t.key, text: "Please review and land \(t.key).") }.buttonStyle(.ghost)
+            }
+            Button("Open ticket") { app.openTicket(t.key) }.buttonStyle(.ghost)
+        }
     }
 
     @ViewBuilder func outcome(_ t: Ticket) -> some View {

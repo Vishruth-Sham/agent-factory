@@ -1,16 +1,19 @@
 # Agent Factory for Mac
 
-A native SwiftUI app that shows and drives an agent-factory team: Overview, Teams, Board, tickets,
-Sessions with live tmux terminals (Watch or Type), Messages, Shared notes, Assign, Land, Stand-up,
-notifications and a menu bar item. The files under `agentops/` stay the source of truth; the app
+A native SwiftUI app that shows and drives an agent-factory team: the Agents canvas, Board, tickets,
+Sessions with live tmux terminals (Watch or Type), Messages, Shared notes, Land, Stand-up,
+notifications and a menu bar item. Overview, Teams and Assign are folded into Agents and Board; a
+switch in Settings brings them back to the sidebar. The files under `agentops/` stay the source of truth; the app
 writes only through `agentops/bin` (plus `agentops/away-minutes`) and never runs a real `land` itself.
 
 ## Build
 
 Needs macOS 14+, the Command Line Tools (no Xcode), tmux 3.2+ and python3.
 
-    scripts/build-app.sh          # → build/Agent Factory.app (release, ad-hoc signed)
-    swift test                    # parser golden tests against Tests/.../Fixtures
+    scripts/build-app.sh            # → build/Agent Factory.app (release, ad-hoc signed)
+    scripts/build-app.sh --install  # same, then copy to /Applications and open it
+    swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
+                                    # parser golden tests (the flag finds swift-testing's macros without Xcode)
     swift run TermCheck <socket>  # Phase 1 tmux check (run scripts/fake-team.sh <socket> first)
 
 ## Try it on a demo team
@@ -18,6 +21,14 @@ Needs macOS 14+, the Command Line Tools (no Xcode), tmux 3.2+ and python3.
     python3 scripts/make-fixtures.py --keep /tmp/demo      # a throwaway shop-web repo
     scripts/fake-team.sh afdemo agents-shop-web            # fake agents in tmux
     AFAPP_TMUX_SOCKET=afdemo AFAPP_REPO=/tmp/demo/shop-web "build/Agent Factory.app/Contents/MacOS/AgentFactory"
+
+## Recording a demo
+
+`AFAPP_RECORD=<folder>` makes the app write its own window as PNG frames (`AFAPP_RECORD_FPS`, default
+20; `AFAPP_WINDOW=1440x900` sets the window size). It draws only its own window, so it needs no screen
+recording permission. Turn the frames into a video with ffmpeg:
+
+    ffmpeg -framerate 20 -i <folder>/f%05d.png -vf scale=1920:-2,format=yuv420p -c:v libx264 -crf 20 demo.mp4
 
 ## Notes
 

@@ -188,7 +188,7 @@ struct MapView: View {
         guard viewport.width > 0 else { return }
         zoom = clamp(min(1, (viewport.width - 24) / size.width, (viewport.height - 24) / size.height))
     }
-    func fitOnce(_ size: CGSize) { if !fitted { fitted = true; zoom = max(0.75, min(1, (viewport.width - 24) / size.width)) } }
+    func fitOnce(_ size: CGSize) { if !fitted { fitted = true; zoom = max(0.7, min(1, (viewport.width - 24) / size.width, (viewport.height - 24) / size.height)) } }
 
     // live tails: the last lines of each agent's pane, read off the main thread every 3 s
     func pollTails() async {
