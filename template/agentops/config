@@ -12,6 +12,10 @@ remote = origin
 # Example: protected = vendor/* third_party/* spec/ORIGINAL.pdf
 protected =
 
+# The tmux session this repo's team runs in (agent, msg, the dashboard). One per repo, so two repos'
+# teams never share windows. AGENTOPS_TMUX_SESSION overrides it for one shell.
+tmux_session = agents
+
 # Codex sessions: roles with runtime codex in roles.tsv, or `agent start <name> --runtime codex`.
 # codex_model: the model they use when roles.tsv names a Claude model; empty = Codex's own default.
 codex_model =

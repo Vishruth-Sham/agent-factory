@@ -194,11 +194,20 @@ def merge_gitignore(target: Path, dry: bool, log: list[str]) -> None:
         path.write_text("\n".join(have + ([""] if have else []) + missing) + "\n")
 
 
-def set_config(target: Path, prefix: str | None, protected: str | None, dry: bool, log: list[str]) -> None:
+def session_name(target: Path) -> str:
+    """A tmux session name for this repo's team: agents-<folder>, in characters tmux accepts."""
+    return "agents-" + (re.sub(r"[^A-Za-z0-9_-]+", "-", target.name).strip("-") or "repo")
+
+
+def set_config(target: Path, prefix: str | None, protected: str | None, dry: bool, log: list[str],
+               tmux_session: str | None = None) -> None:
     path = target / "agentops/config"
     if dry or not path.exists():
         return
     text = path.read_text()
+    if tmux_session:
+        text = re.sub(r"(?m)^tmux_session\s*=.*$", f"tmux_session = {tmux_session}", text)
+        log.append(f"{'config':9} tmux_session = {tmux_session}")
     if prefix:
         text = re.sub(r"(?m)^ticket_prefix\s*=.*$", f"ticket_prefix = {prefix.upper()}", text)
         log.append(f"{'config':9} ticket_prefix = {prefix.upper()}")
@@ -213,11 +222,15 @@ def main() -> int:
     p.add_argument("repo", help="path to the git repository to install into")
     p.add_argument("--prefix", help="ticket key prefix, e.g. WEB (default AF)")
     p.add_argument("--protected", help='space-separated path globs no session may edit, e.g. "vendor/*"')
+    p.add_argument("--tmux-session", help="the tmux session this repo's team runs in "
+                                          "(default on a new install: agents-<repo folder>)")
     p.add_argument("--upgrade", action="store_true", help="overwrite the harness's code with this version")
     p.add_argument("--dry-run", action="store_true", help="list what would change; change nothing")
     a = p.parse_args()
     if a.prefix and not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,9}", a.prefix):
         p.error("--prefix: letters and digits, starting with a letter, at most 10")
+    if a.tmux_session and not re.fullmatch(r"[A-Za-z0-9_-]+", a.tmux_session):
+        p.error("--tmux-session: letters, digits, - and _ only")
     target = Path(a.repo).expanduser().resolve()
     top = subprocess.run(["git", "-C", str(target), "rev-parse", "--show-toplevel"],
                          capture_output=True, text=True)
@@ -225,6 +238,9 @@ def main() -> int:
         p.error(f"{target} is not a git repository (run `git init` there first)")
     target = Path(top.stdout.strip())
     log: list[str] = []
+    # Decision: a new install gets its own tmux session, so a second repo's team never lands in the
+    # first one's windows. An existing config keeps what it has (`agents` if it predates the key).
+    fresh_config = not (target / "agentops/config").exists()
     for rel in template_files():
         if rel in MERGED:
             continue
@@ -239,7 +255,8 @@ def main() -> int:
     merge_agents_md(target, a.dry_run, log)
     link_skills(target, a.dry_run, log)
     merge_gitignore(target, a.dry_run, log)
-    set_config(target, a.prefix, a.protected, a.dry_run, log)
+    set_config(target, a.prefix, a.protected, a.dry_run, log,
+               a.tmux_session or (session_name(target) if fresh_config else None))
     print("\n".join(log) if log else "nothing to do: already installed (use --upgrade for a newer version)")
     if not a.dry_run and log:
         print(f"\nagent-factory installed in {target}.")

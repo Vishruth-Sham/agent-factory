@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Start, resume and lay out Claude Code and Codex sessions in one tmux session called `agents`.
+"""Start, resume and lay out Claude Code and Codex sessions in this repo's tmux session
+(`tmux_session` in agentops/config, default `agents`).
 
   agent start <name> [--role R] [--ticket AF-N] [--lead L] [--effort E] [--model M]
                      [--runtime claude|codex] [--prompt "…"]
@@ -15,7 +16,7 @@ lead-billing, eng-api, qa-2 …). Models, efforts and runtimes come from agentop
 runs one session on the other one (a Codex engineer in a Claude team, or the other way round). Roles marked worktree=yes in roles.tsv (engineers, ops) get their
 own git worktree at .worktrees/<name> on branch wt/<name>.
 
-Layout: one tmux session `agents`, one window per session, named after it (no splits):
+Layout: one tmux session per repo, one window per session, named after it (no splits):
   0 dashboard   the live view (agentops/bin/status --watch)
   needs-me      only the sessions waiting on you (status --needs-me --watch); `agent up` adds it
   lead, cto, qa, eng-api, ops …   each in its own window
@@ -40,7 +41,7 @@ TMUX = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
 CLAUDE = shutil.which("claude") or "claude"
 CODEX = shutil.which("codex") or "codex"
 CLAUDE_MODELS = ("opus", "sonnet", "haiku")
-SESSION = os.environ.get("AGENTOPS_TMUX_SESSION", "agents")
+SESSION = c.tmux_session()  # tmux_session in agentops/config; one per repo
 
 
 def tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:

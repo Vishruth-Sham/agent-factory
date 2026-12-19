@@ -70,6 +70,7 @@ CONFIG_DEFAULTS = {
     "main_branch": "main",       # the branch land merges into
     "remote": "origin",          # the git remote land pushes to
     "protected": "",             # space-separated path globs no session may edit (vendored code, fixtures …)
+    "tmux_session": "agents",    # the tmux session this repo's team runs in; one per repo
     # Codex sessions (runtime codex in roles.tsv, or `agent start … --runtime codex`)
     "codex_model": "",           # model for Codex sessions; empty: Codex's own default
     "codex_sandbox": "workspace-write",  # read-only | workspace-write | danger-full-access
@@ -90,6 +91,16 @@ def config() -> dict:
                 key, _, value = line.partition("=")
                 out[key.strip()] = value.strip()
     return out
+
+
+def tmux_session() -> str:
+    """The tmux session this repo's team lives in: AGENTOPS_TMUX_SESSION, else `tmux_session` in
+    agentops/config, else `agents`."""
+    # Decision: a config key, so every session of the repo (and the scripts it runs: agent, msg)
+    # agrees without anything exported. Rejected: the environment variable alone, which only the
+    # shell that set it saw, so two repos' teams shared one session.
+    name = os.environ.get("AGENTOPS_TMUX_SESSION") or config().get("tmux_session", "") or "agents"
+    return re.sub(r"[^A-Za-z0-9_-]", "-", name.strip()) or "agents"  # tmux reads . and : as separators
 
 
 def ticket_prefix() -> str:
@@ -330,6 +341,18 @@ def write_state(sid: str, **fields) -> dict:
     tmp.write_text(json.dumps(data, indent=1))
     tmp.replace(state_file(sid))
     return data
+
+
+def asked(command: str, tool_use_id: str = "") -> dict:
+    """State fields for a session that waits on the human's yes to a command: the call, the
+    command itself and the ticket key in it, so a reader (the dashboard, the Mac app) learns what
+    is being approved from the state file instead of the terminal."""
+    m = re.search(key_pattern(), command or "", re.I)
+    return {"asked_tool": tool_use_id, "asked_command": command or "",
+            "asked_ticket": m.group(0).upper() if m else ""}
+
+
+NOT_ASKED = {"asked_tool": "", "asked_command": "", "asked_ticket": ""}  # once it no longer waits
 
 
 def all_states() -> list[dict]:

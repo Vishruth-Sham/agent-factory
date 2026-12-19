@@ -345,7 +345,7 @@ def main() -> None:
     elif event == "UserPromptSubmit":
         st = c.read_state(sid)
         if st.get("state") != "working":
-            c.write_state(sid, state="working", since=c.now())
+            c.write_state(sid, state="working", since=c.now(), **c.NOT_ASKED)
         else:
             c.write_state(sid)
         c.tmux_set("@status", "working")
@@ -384,7 +384,7 @@ def main() -> None:
         if st.get("asked_tool") and st.get("asked_tool") == data.get("tool_use_id"):
             return  # the guard asked the human about this very call: leave it waiting
         if st.get("state") not in ("working",):
-            fields.update(state="working", since=c.now())
+            fields.update(state="working", since=c.now(), **c.NOT_ASKED)
             c.tmux_set("@status", "working")
         c.write_state(sid, **fields)
         if ident["runtime"] == "codex":
@@ -397,13 +397,13 @@ def main() -> None:
         ti = data.get("tool_input") or {}
         why = str(ti.get("description") or short_action(data))
         c.write_state(sid, state="waiting for you", since=c.now(), last_action=why[:90],
-                      asked_tool=data.get("tool_use_id", ""))
+                      **c.asked(str(ti.get("command", "")), data.get("tool_use_id", "")))
         c.tmux_set("@status", "WAITING FOR YOU")
 
     elif event == "PostToolUse":
         st = c.read_state(sid)
         if st.get("state") == "waiting for you":  # the human answered the prompt
-            c.write_state(sid, state="working", since=c.now(), asked_tool="")
+            c.write_state(sid, state="working", since=c.now(), **c.NOT_ASKED)
             c.tmux_set("@status", "working")
 
     elif event == "Notification":
@@ -412,14 +412,14 @@ def main() -> None:
         kind = str(data.get("notification_type", ""))
         msg = str(data.get("message", "")).lower()
         if kind == "idle_prompt" or "waiting for your input" in msg:
-            c.write_state(sid, state="idle", since=c.now())
+            c.write_state(sid, state="idle", since=c.now(), **c.NOT_ASKED)
             c.tmux_set("@status", "idle")
         else:
             c.write_state(sid, state="waiting for you", since=c.now(), last_action=str(data.get("message", ""))[:90])
             c.tmux_set("@status", "WAITING FOR YOU")
 
     elif event in ("Stop", "Interrupt"):
-        c.write_state(sid, state="idle", since=c.now(), asked_tool="")
+        c.write_state(sid, state="idle", since=c.now(), **c.NOT_ASKED)
         c.tmux_set("@status", "idle")
         try:
             if ident["runtime"] == "codex":
@@ -431,7 +431,7 @@ def main() -> None:
 
     elif event == "SessionEnd":
         c.update_registry(sid, ended_at=c.now())
-        c.write_state(sid, state="ended", since=c.now())
+        c.write_state(sid, state="ended", since=c.now(), **c.NOT_ASKED)
         c.tmux_set("@status", "ended")
         subprocess.Popen([str(c.main_root() / "agentops" / "bin" / "transcripts"), "backup"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

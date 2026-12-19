@@ -56,7 +56,7 @@ Say "resume", "shut down", "start the cto" or "status" to Claude (skill `team`),
 | `agent up [--open]` | Resumes the lead, sessions with active tickets and sessions left open; `--open` opens iTerm (macOS) |
 | `agent down --checkpoint` | Asks every live session to note where it stopped |
 | `agent down` | Backs up transcripts, writes the report, detaches. Sessions keep running |
-| `agent attach` | Attach to the tmux session `agents` (iTerm: one tab per session) |
+| `agent attach` | Attach to this repo's tmux session (`tmux_session` in `config`, default `agents`; iTerm: one tab per session) |
 | `status [--watch] [--needs-me] [--team]` | Dashboard. MODEL is the model of the latest reply; effort is the launch value. `--team`: each lead and its engineers |
 
 ## Codex sessions

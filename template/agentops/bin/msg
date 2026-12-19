@@ -7,7 +7,7 @@
 Claude sessions can also use Claude Code's SendMessage with each other. Codex has nothing that
 reaches another session, so this is how a Codex session sends, and how anyone reaches a Codex one.
 
-Delivery: when the recipient is running in the team's tmux session and not waiting on an approval
+Delivery: when the recipient is running in this repo's tmux session (tmux_session in agentops/config) and not waiting on an approval
 prompt, the message is typed into its window as a prompt starting
 `[agentops message from <sender>]`. Otherwise it waits in the recipient's inbox
 (agentops/state/inbox-<name>.jsonl) and is shown at the start of its next turn. Either way it is
@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import agentops_common as c  # noqa: E402
 
 TMUX = shutil.which("tmux") or "tmux"
-SESSION = os.environ.get("AGENTOPS_TMUX_SESSION", "agents")
+SESSION = c.tmux_session()  # tmux_session in agentops/config; one per repo
 
 
 def tmux(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:

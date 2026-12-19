@@ -66,8 +66,9 @@ def mark_waiting(data: dict, reason: str) -> None:
     if not sid or c is None:
         return
     try:
+        command = str((data.get("tool_input") or {}).get("command", ""))
         c.write_state(sid, state="waiting for you", since=c.now(), last_action=reason[:90],
-                      asked_tool=data.get("tool_use_id", ""))
+                      **c.asked(command, data.get("tool_use_id", "")))
         c.tmux_set("@status", "WAITING FOR YOU")
     except OSError:
         pass
