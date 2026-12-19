@@ -103,6 +103,13 @@ def tmux_session() -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "-", name.strip()) or "agents"  # tmux reads . and : as separators
 
 
+def tmux_target(session: str | None = None) -> str:
+    """The exact tmux target for this repo's session. A bare name is a prefix match in tmux: with no
+    session called `agents` running, `-t agents` reaches `agents-shop-web`, so one repo's commands
+    would land in another repo's team. `=name:` matches that session only, for every command."""
+    return f"={session or tmux_session()}:"
+
+
 def ticket_prefix() -> str:
     return config()["ticket_prefix"].upper() or "AF"
 

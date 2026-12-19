@@ -48,7 +48,7 @@ Engineers are started by a lead (skill `spawn-engineer`), not here. If the human
 3. `agentops/bin/agent down` — backs up transcripts, writes today's report, detaches.
 Sessions keep running idle (no usage). Say: "everything saved; say *resume* tomorrow".
 If the human wants them **ended** (e.g. before a reboot): confirm first, then
-`tmux kill-session -t <tmux_session from agentops/config>`. `resume` brings them all back with their conversations.
+`tmux kill-session -t =<tmux_session from agentops/config>` (the `=` makes tmux match that name exactly). `resume` brings them all back with their conversations.
 
 ## "Status" / "who's doing what"
 `agentops/bin/status`, `agentops/bin/status --team` and `agentops/bin/ticket board`. Summarise;

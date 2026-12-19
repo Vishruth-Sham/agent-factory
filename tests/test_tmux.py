@@ -96,6 +96,22 @@ class RealTmux(unittest.TestCase):
         self.assertTrue(pane["dead"])
         self.assertEqual(pane["window"], "eng-3")
 
+    def test_another_repos_session_is_never_reached(self):
+        # tmux prefix-matches a bare `-t af-test`; a repo whose session isn't running must not
+        # see, message or open windows in another repo's `af-test-shop` team.
+        subprocess.run(["tmux", "new-session", "-d", "-s", "af-test-shop", "-n", "eng-x", "sleep 60"], check=True)
+        subprocess.run(["tmux", "set", "-p", "-t", "=af-test-shop:", "@name", "eng-x"], check=True)
+        self.assertFalse(self.agent.session_exists())
+        self.assertEqual(self.agent.panes(), [])
+        msg = load("msg", "iso")
+        self.assertEqual(msg.live_pane("eng-x"), "")
+        self.agent.new_pane("eng-3", self.main, "sleep 60")
+        other = subprocess.run(["tmux", "list-windows", "-t", "=af-test-shop:", "-F", "#{window_name}"],
+                               capture_output=True, text=True).stdout.split()
+        self.assertEqual(other, ["eng-x"])
+        self.assertTrue(self.agent.session_exists())
+        self.assertIn("eng-3", [p["name"] for p in self.agent.panes()])
+
 
 if __name__ == "__main__":
     unittest.main()
