@@ -1,5 +1,10 @@
 # agent-factory
 
+<p align="center">
+  <img src="docs/media/demo.gif" alt="The Agent Factory Mac app: a team of agents on a live canvas, a lead asking to land a ticket, the review screen, the board and a live terminal" width="900">
+</p>
+<p align="center"><a href="docs/media/demo.mp4">Watch the full-resolution video</a></p>
+
 A software factory for Claude Code and OpenAI Codex: teams of agent sessions (any number of leads, each with
 its own engineers, a scrum master who routes work to free engineers, plus a CTO, QA, ops and debug
 on demand) that work a ticket board in parallel, each in its own git worktree and tmux
@@ -26,6 +31,24 @@ You install it into any git repository. It adds files under `.claude/`, `.codex/
    on demand: cto (ADRs) · qa (questions) · debug (root causes) · ops (the harness itself)
    agentops/tickets/ · handoffs/ · notes.md · worklog/ · conversations/ · sessions.tsv · reports/
 ```
+
+## The Mac app
+
+Agent Factory for Mac shows one repo's whole team on a live canvas and lets you act on it without a terminal.
+
+- **Agents.** Every lead heads a team lane with its engineers below, wired by curves that flow while an engineer works. Each card shows its status, ticket and the last lines of its terminal, updated live.
+- **Waiting for you.** When a lead asks to land a ticket, its card lifts and shows Review. The review screen runs the same pre-checks `land` will, and your yes or no goes straight to the lead.
+- **Live terminals.** Click any agent to watch its tmux window on the right, switch to Type to drive it, or pop it out into its own window.
+- **Board, Messages, Shared notes, Sessions and Stand-up.** The tracker and the records, read from the same files the agents write.
+- **Per repo.** Open several repos; each keeps its own team, tmux session and canvas layout, and nothing crosses between them.
+
+The files under `agentops/` stay the source of truth: the app writes only through `agentops/bin`, and it never merges anything without your click. Build and install it with the Command Line Tools (no Xcode):
+
+```bash
+mac/scripts/build-app.sh --install
+```
+
+That puts **Agent Factory.app** in Applications. Open it and pick a repo. See [mac/README.md](mac/README.md) for the demo team and development notes.
 
 ## What you get
 

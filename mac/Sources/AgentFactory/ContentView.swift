@@ -102,14 +102,15 @@ struct Toolbar: ToolbarContent {
     }
 
     @ViewBuilder var primary: some View {
-        if app.landTicket != nil {
-            EmptyView()
+        // never empty: an empty toolbar group crashes SwiftUI's toolbar layout on macOS 27
+        if let l = app.landTicket {
+            Button("Open ticket") { app.openTicket(l) }.buttonStyle(.ghost).disabled(l.isEmpty)
         } else if app.selectedTicket != nil {
             Button("Comment") { NotificationCenter.default.post(name: .focusComment, object: nil) }.buttonStyle(.ghost)
         } else {
             switch app.screen {
             case .board: Button { app.newTicketSheet = true } label: { HStack(spacing: 4) { Image(systemName: "plus"); Text("New ticket") } }.buttonStyle(.primary)
-            case .start: EmptyView()
+            case .start: Button("Cancel") { app.open(.map) }.buttonStyle(.ghost)
             default: Button { app.open(.start) } label: { HStack(spacing: 4) { Image(systemName: "plus"); Text("Start session") } }.buttonStyle(.primary)
             }
         }

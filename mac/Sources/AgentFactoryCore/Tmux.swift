@@ -18,6 +18,10 @@ public struct ProcessResult: Sendable {
 public func runProcess(_ exe: String, _ args: [String], cwd: URL? = nil, env: [String: String]? = nil,
                        stdin: String? = nil, timeout: TimeInterval = 60) -> ProcessResult {
     let p = Process()
+    // waitUntilExit() spins the run loop, which lets SwiftUI re-enter a view update half way through
+    // (and crash) when this runs from a view's body. Wait on the termination handler instead.
+    let exited = DispatchSemaphore(value: 0)
+    p.terminationHandler = { _ in exited.signal() }
     p.executableURL = URL(fileURLWithPath: exe)
     p.arguments = args
     if let cwd { p.currentDirectoryURL = cwd }
@@ -37,7 +41,7 @@ public func runProcess(_ exe: String, _ args: [String], cwd: URL? = nil, env: [S
     group.enter(); DispatchQueue.global().async { o = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
     group.enter(); DispatchQueue.global().async { e = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
     if group.wait(timeout: .now() + timeout) == .timedOut { p.terminate() }
-    p.waitUntilExit()
+    exited.wait()
     return ProcessResult(code: p.terminationStatus, out: String(decoding: o, as: UTF8.self), err: String(decoding: e, as: UTF8.self))
 }
 
