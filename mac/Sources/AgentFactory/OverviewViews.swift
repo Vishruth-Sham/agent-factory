@@ -5,13 +5,9 @@ struct Sidebar: View {
     @Environment(AppModel.self) var app
     let repo: RepoModel
 
+    /// Counts only where they mean "unread".
     func count(_ s: Screen) -> Int? {
-        let t = repo.team
         switch s {
-        case .overview: return t.live.filter { $0.status != .crashed }.count
-        case .teams: return t.leads.count
-        case .board: return repo.snap.tickets.filter { $0.type != "epic" && !["done", "wontfix"].contains($0.status) }.count
-        case .assign: return t.waitingTickets.count
         case .notes: return repo.snap.notes.filter { $0.at > app.prefs.notesSeen && $0.who != "human" }.count
         case .messages: return repo.snap.messages.filter { $0.to == "human" && $0.at > app.prefs.messagesSeen }.count
         default: return nil
@@ -19,50 +15,124 @@ struct Sidebar: View {
     }
 
     var body: some View {
-        @Bindable var app = app
-        List(selection: Binding(get: { app.screen }, set: { if let s = $0 { app.open(s) } })) {
-            Section {
-                ForEach(Screen.allCases) { s in
-                    HStack {
-                        Label { Text(s.rawValue) } icon: {
-                            Image(systemName: s.icon).frame(width: 18, alignment: .center).foregroundStyle(Theme.accent)
+        VStack(spacing: 0) {
+            RepoSwitcher(repo: repo).padding(.horizontal, Space.s).padding(.top, Space.xs).padding(.bottom, Space.s)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    let waiting = repo.team.needsYou.count
+                    if waiting > 0 {
+                        SidebarRow(title: "Waiting for you", selected: false, count: waiting, accent: true, hint: "⌘J") {
+                            Circle().fill(Theme.accent).frame(width: 7, height: 7)
+                        } action: { app.jumpToOldestNeed() }
+                        .padding(.bottom, Space.xs)
+                    }
+                    ForEach(Screen.nav(classic: app.prefs.classicScreens)) { s in
+                        SidebarRow(title: s.rawValue, selected: app.screen == s && app.selectedTicket == nil, count: count(s)) {
+                            Image(systemName: s.icon).font(.system(size: 13))
+                        } action: { app.open(s) }
+                    }
+                    if !repo.team.leads.isEmpty {
+                        Text("Teams").font(Theme.label).foregroundStyle(Theme.textTertiary)
+                            .padding(.horizontal, Space.m).padding(.top, Space.l).padding(.bottom, Space.xs)
+                        ForEach(repo.team.leads) { l in
+                            SidebarRow(title: l.name, selected: app.selectedSession == l.id && app.rightPane == .terminal,
+                                       count: repo.team.members(of: l.name).filter { $0.status != .ended }.count, muted: true) {
+                                StatusDot(status: l.status, size: 6).frame(width: 14)
+                            } action: { app.open(.map); app.openTerminal(l.id) }
                         }
-                        Spacer()
-                        if let c = count(s), c > 0 { Text("\(c)").font(Theme.small).foregroundStyle(.secondary) }
-                    }.tag(s)
+                    }
                 }
+                .padding(.horizontal, Space.s)
             }
-            Section("Leads") {
-                ForEach(repo.team.leads) { l in
-                    Button {
-                        app.open(.teams); app.selectedSession = l.id
-                    } label: {
-                        HStack { Text(l.name); Spacer(); StatusChip(status: l.status) }
-                    }.buttonStyle(.plain)
-                }
-                if let sm = repo.team.byName["scrum-master"], sm.status != .ended {
-                    Button { app.open(.assign) } label: {
-                        HStack { Text("scrum-master").foregroundStyle(.secondary); Spacer(); StatusChip(status: sm.status) }
-                    }.buttonStyle(.plain)
-                }
-                if repo.team.leads.isEmpty { Text("No leads yet").foregroundStyle(.tertiary) }
-            }
+            Spacer(minLength: 0)
+            SidebarFooter(repo: repo)
         }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 8) {
-                Circle().fill(app.needsYouCount > 0 ? Theme.accent : Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
+    }
+}
+
+struct SidebarRow<Icon: View>: View {
+    let title: String
+    let selected: Bool
+    var count: Int?
+    var accent = false
+    var muted = false
+    var hint: String?
+    @ViewBuilder var icon: Icon
+    let action: () -> Void
+    @Local private var hover = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Space.s) {
+                icon.frame(width: 18).foregroundStyle(selected ? Theme.textPrimary : Theme.textSecondary)
+                Text(title).font(Theme.label.weight(selected || accent ? .medium : .regular))
+                    .foregroundStyle(accent ? Theme.accentText : (selected ? Theme.textPrimary : (muted ? Theme.textSecondary : Theme.textPrimary)))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let hint, hover { Text(hint).font(Theme.micro).foregroundStyle(Theme.textTertiary) }
+                if let count, count > 0 {
+                    Text("\(count)").font(Theme.micro).monospacedDigit().foregroundStyle(accent ? Theme.accentText : Theme.textTertiary)
+                }
+            }
+            .padding(.horizontal, Space.s).frame(height: 28)
+            .background(selected ? Theme.surface3 : (hover ? Theme.surface2.opacity(0.7) : .clear),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+    }
+}
+
+/// The repo switcher: a row at the top of the sidebar with a monogram, the repo and its branch.
+struct RepoSwitcher: View {
+    @Environment(AppModel.self) var app
+    let repo: RepoModel
+    var body: some View {
+        Menu {
+            ForEach(app.repos) { r in
+                Button { app.selectedRepoID = r.id } label: {
+                    if r.id == repo.id { Label(r.name, systemImage: "checkmark") } else { Text(r.name) }
+                }
+            }
+            Divider()
+            Button("Open Repo…") { OpenRepo.run(app) }
+            if app.repos.count > 1 { Button("Close \(repo.name)") { app.removeRepo(repo) } }
+        } label: {
+            HStack(spacing: Space.s) {
+                Text(String(repo.name.prefix(1)).uppercased()).font(Theme.label)
+                    .frame(width: 24, height: 24)
+                    .background(Theme.surface3, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("you").font(Theme.body.weight(.medium))
-                    Text("approve landings").font(Theme.small).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    Text(repo.name).font(Theme.headline).lineLimit(1)
+                    Text(repo.mainBranch).font(Theme.monoMicro).foregroundStyle(Theme.textTertiary)
                 }
-                Spacer()
-                if app.needsYouCount > 0 {
-                    Button(needYou(app.needsYouCount)) { app.jumpToOldestNeed() }.buttonStyle(.borderless).fixedSize().foregroundStyle(Theme.accent).help("⌘J")
-                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(Theme.textTertiary)
             }
-            .padding(10)
+            .padding(Space.xs + 2)
+            .contentShape(Rectangle())
         }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .help(repo.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+    }
+}
+
+struct SidebarFooter: View {
+    @Environment(AppModel.self) var app
+    let repo: RepoModel
+    var body: some View {
+        HStack(spacing: Space.s) {
+            Circle().fill(repo.tmuxRunning ? Color.dyn(0x4CB782, 0x3A9E6C) : Theme.textTertiary).frame(width: 7, height: 7)
+            Text(repo.tmuxRunning ? "Team running" : "Team stopped").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            if !repo.tmuxRunning {
+                Button("Start") { Task { await repo.run(.agentUp()) } }.buttonStyle(.plain).font(Theme.caption.weight(.medium)).foregroundStyle(Theme.accentText)
+            }
+            Spacer()
+            SettingsLink { Image(systemName: "gearshape") }.buttonStyle(.icon).help("Settings (⌘,)")
+        }
+        .padding(.horizontal, Space.m).padding(.vertical, Space.s)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
     }
 }
 
@@ -129,7 +199,7 @@ struct OverviewView: View {
         let team = repo.team
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                ScreenHeader(title: "Overview", subtitle: "\(plural(team.live.count, "session")) · \(needYou(team.needsYou.count))") { EmptyView() }
+                ScreenHeader(title: "Overview", subtitle: "\(plural(team.live.count, "session")) · \(waitingLabel(team.needsYou.count))") { EmptyView() }
 
                 if team.sessions.isEmpty {
                     Card {
@@ -256,7 +326,7 @@ struct NeedsYouCard: View {
                     Text(fmtAge(s.sinceMinutes)).font(Theme.small).foregroundStyle(.secondary)
                     Spacer()
                     if team.isLandAsk(s) {
-                        Button("Review & land") { app.openLand(land); app.openTerminal(s.id) }.buttonStyle(.borderedProminent).tint(Theme.accent)
+                        Button("Review & land") { app.openLand(land); app.openTerminal(s.id) }.buttonStyle(.primary)
                     }
                     Button("Open terminal") { app.openTerminal(s.id) }
                 }

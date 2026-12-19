@@ -29,19 +29,25 @@ struct BoardView: View {
         VStack(alignment: .leading, spacing: 12) {
             ScreenHeader(title: "Board", subtitle: "\(tickets.filter { !["done", "wontfix"].contains($0.status) }.count) open") {
                 HStack {
+                    if !repo.team.waitingTickets.isEmpty {
+                        Button { app.open(.assign) } label: {
+                            Text("\(repo.team.waitingTickets.count) to assign").monospacedDigit().fixedSize()
+                        }.buttonStyle(.ghost).help("Waiting tickets and free engineers")
+                    }
+                    Spacer(minLength: 0)
                     Picker("Lead", selection: $leadFilter) {
-                        Text("all leads").tag("all")
+                        Text("All leads").tag("all")
                         ForEach(repo.team.allLeadNames, id: \.self) { Text($0).tag($0) }
-                        Text("no lead").tag("none")
-                    }.frame(width: 150)
-                    Picker("Type", selection: $typeFilter) {
-                        Text("all types").tag("all")
-                        ForEach(["task", "bug", "chore", "spike"], id: \.self) { Text($0).tag($0) }
+                        Text("No lead").tag("none")
                     }.frame(width: 130)
+                    Picker("Type", selection: $typeFilter) {
+                        Text("All types").tag("all")
+                        ForEach(["task", "bug", "chore", "spike"], id: \.self) { Text($0).tag($0) }
+                    }.frame(width: 110)
                     Picker("Epic", selection: $epicFilter) {
-                        Text("all epics").tag("all")
+                        Text("All epics").tag("all")
                         ForEach(epics) { Text("\($0.key) \($0.title)").tag($0.key) }
-                    }.frame(width: 180)
+                    }.frame(width: 150)
                 }.labelsHidden()
             }
             if repo.snap.tickets.isEmpty {
@@ -49,13 +55,13 @@ struct BoardView: View {
                           action: ("New ticket", { app.newTicketSheet = true }))
             } else {
                 ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .top, spacing: Space.m) {
                         ForEach(Self.columns, id: \.self) { col in column(col) }
                     }
                 }
             }
         }
-        .padding(18)
+        .padding(Space.l)
         .sheet(item: $blockAsk) { t in BlockSheet(repo: repo, ticket: t) }
         .alert("Won’t fix", isPresented: $showWontfix, presenting: wontfixAsk) { t in
             WontfixField(repo: repo, ticket: t)
@@ -67,7 +73,11 @@ struct BoardView: View {
         let shown = col == "done" ? Array(all.prefix(5)) : all
         let allowed = dragging.map { Ticket.canMove(from: $0.status, to: col) || $0.status == col } ?? true
         return VStack(alignment: .leading, spacing: 8) {
-            HStack { Text(col).font(Theme.small.weight(.semibold)); Text("\(all.count)").font(Theme.small).foregroundStyle(.secondary) }
+            HStack(spacing: 6) {
+                Circle().fill(Ticket.statusColor(col)).frame(width: 7, height: 7)
+                Text(Ticket.statusTitle(col)).font(Theme.label)
+                Text("\(all.count)").font(Theme.caption).foregroundStyle(Theme.textTertiary).monospacedDigit()
+            }.padding(.horizontal, 4).padding(.bottom, 2)
             ForEach(shown) { t in
                 BoardCard(repo: repo, ticket: t, onWontfix: { wontfixAsk = t; showWontfix = true })
                     .onDrag { dragging = t; return NSItemProvider(object: t.key as NSString) }
@@ -79,10 +89,10 @@ struct BoardView: View {
             }
             Spacer(minLength: 40)
         }
-        .padding(8)
-        .frame(width: 240)
+        .padding(Space.s)
+        .frame(width: 256)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Theme.subtle, in: RoundedRectangle(cornerRadius: 8))
+        .background(Theme.surface1.opacity(0.5), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         .opacity(allowed ? 1 : 0.4)
         .onDrop(of: [.text], isTargeted: nil) { providers in
             defer { dragging = nil }
@@ -140,29 +150,33 @@ struct BoardCard: View {
     let repo: RepoModel
     let ticket: Ticket
     var onWontfix: () -> Void
+    @Local private var hover = false
 
     var body: some View {
         let t = ticket
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Text(t.key).font(Theme.small.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
-                Text(t.priority).font(Theme.small).foregroundStyle(t.priority == "blocker" || t.priority == "high" ? .primary : .secondary)
-                Text(t.type).font(Theme.small).foregroundStyle(.secondary)
-                if t.type == "bug" && t.status == "backlog" { Text("untriaged").font(Theme.small).foregroundStyle(.orange) }
+                TicketKey(key: t.key).fixedSize()
+                Text(t.type.capitalized).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                if t.priority == "blocker" || t.priority == "high" {
+                    Text(t.priority.capitalized).font(Theme.caption.weight(.medium)).foregroundStyle(t.priority == "blocker" ? Theme.danger : Theme.textPrimary)
+                }
+                if t.type == "bug" && t.status == "backlog" { Text("Untriaged").font(Theme.caption).foregroundStyle(Color.dyn(0xE2B54C, 0xB7861C)) }
                 Spacer(minLength: 0)
             }.lineLimit(1)
-            Text(t.title).font(Theme.body).lineLimit(3)
-            HStack(spacing: 6) {
-                if !t.assignee.isEmpty { Text(t.assignee).font(Theme.small) }
-                if !t.lead.isEmpty { Text("· \(t.lead)").font(Theme.small).foregroundStyle(.secondary) }
-                if !t.epic.isEmpty { Text(t.epic).font(Theme.small).foregroundStyle(.tertiary) }
+            Text(t.title).font(Theme.bodyFont.weight(.medium)).lineLimit(3)
+            let who = [t.assignee.isEmpty ? nil : t.assignee, t.lead.isEmpty ? nil : t.lead, t.epic.isEmpty ? nil : t.epic].compactMap { $0 }
+            if !who.isEmpty { Text(who.joined(separator: " · ")).font(Theme.caption).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            if let foot = footnote {
+                Text(foot.prefix(1).uppercased() + foot.dropFirst()).font(Theme.caption)
+                    .foregroundStyle(foot.contains("waits on you") ? Theme.accentText : Theme.textTertiary)
             }
-            if let foot = footnote { Text(foot).font(Theme.small).foregroundStyle(foot.contains("waits on you") ? Theme.accent : .secondary) }
         }
-        .padding(8)
+        .padding(Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.border))
+        .surface(radius: Radius.card, raised: true)
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(hover ? Theme.borderStrong : .clear))
+        .onHover { hover = $0 }
         .contentShape(Rectangle())
         .onTapGesture { app.openTicket(t.key) }
         .contextMenu {
@@ -183,7 +197,7 @@ struct BoardCard: View {
             return t.lead.isEmpty ? "in review" : "\(t.lead) reviewing"
         case "todo", "backlog":
             if t.assignee.isEmpty {
-                if let p = team.proposals.first(where: { $0.key == t.key }) { return "proposed → \(p.engineer)" }
+                if let p = team.proposals.first(where: { $0.key == t.key }) { return "proposed for \(p.engineer)" }
                 if !team.engineers.contains(where: { $0.free && $0.lead == t.lead }) { return "no free engineer" }
             }
             return nil
@@ -211,7 +225,7 @@ struct TicketDetail: View {
                             Text(t.key).font(Theme.h2).foregroundStyle(.secondary)
                             TicketStatusChip(status: t.status)
                             Spacer()
-                            if t.status == "in-review" { Button("Land") { app.openLand(t.key) }.buttonStyle(.borderedProminent).tint(Theme.accent) }
+                            if t.status == "in-review" { Button("Land") { app.openLand(t.key) }.buttonStyle(.primary) }
                         }
                         Text(t.title).font(Theme.title)
                         if !t.description.isEmpty {
@@ -513,7 +527,7 @@ struct NewAgentSheet: View {
                 }
                 HStack(spacing: 6) {
                     ForEach([("opus", "high"), ("sonnet", "medium"), ("haiku", "low")], id: \.0) { m, e in
-                        Button("\(m)·\(e)") { model = m; effort = e }.buttonStyle(.bordered).controlSize(.small)
+                        Button("\(m)·\(e)") { model = m; effort = e }.buttonStyle(.ghost).controlSize(.small)
                     }
                 }
                 if repo.snap.roles.hasRuntimeColumn {
@@ -623,5 +637,26 @@ struct NewAgentSheet: View {
         }
         step("\(name) is running", true)
         done = failure == nil
+    }
+}
+
+extension Ticket {
+    static func statusTitle(_ s: String) -> String {
+        switch s {
+        case "in-progress": return "In progress"
+        case "in-review": return "In review"
+        case "wontfix": return "Won’t fix"
+        default: return s.prefix(1).uppercased() + s.dropFirst()
+        }
+    }
+    static func statusColor(_ s: String) -> Color {
+        switch s {
+        case "in-progress": return Color.dyn(0x4CB782, 0x3A9E6C)
+        case "in-review": return Theme.accent
+        case "blocked": return Theme.danger
+        case "done": return Theme.textTertiary
+        case "todo": return Theme.textSecondary
+        default: return Theme.textTertiary.opacity(0.6)
+        }
     }
 }

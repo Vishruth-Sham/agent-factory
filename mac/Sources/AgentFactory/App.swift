@@ -11,8 +11,9 @@ struct AgentFactoryApp: App {
 
     var body: some Scene {
         WindowGroup("Agent Factory", id: "main") {
-            ContentView().environment(app).font(Theme.body).frame(minWidth: 1080, minHeight: 640)
+            ContentView().environment(app).font(Theme.body).foregroundStyle(Theme.textPrimary).frame(minWidth: 1100, minHeight: 700)
         }
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands { AppCommands(app: app) }
 
         WindowGroup("Terminal", id: "terminal", for: String.self) { $sessionID in

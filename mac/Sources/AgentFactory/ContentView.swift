@@ -14,12 +14,10 @@ struct ContentView: View {
                 BlockingCard(problem: problem)
             } else if let repo = app.repo {
                 NavigationSplitView {
-                    Sidebar(repo: repo).navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
+                    Sidebar(repo: repo).navigationSplitViewColumnWidth(min: 208, ideal: 232, max: 280)
                 } detail: {
                     HSplitView {
                         VStack(spacing: 0) {
-                            Breadcrumb(repo: repo)
-                            Divider()
                             if !repo.reachable {
                                 EmptyCard(title: "Can’t reach \(repo.name)", message: "Last read \(repo.lastLoaded.formatted(date: .omitted, time: .shortened)).",
                                           action: ("Locate…", { OpenRepo.run(app) }))
@@ -27,10 +25,12 @@ struct ContentView: View {
                                 ScreenView(repo: repo)
                             }
                         }
-                        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.bg)
                         if app.rightPane != .none {
                             RightPaneView(repo: repo, slot: slot, popOut: { id in openWindow(id: "terminal", value: PopKey(repo: repo.root.path, session: id).raw) })
-                                .frame(minWidth: 420, idealWidth: 720, maxWidth: .infinity, maxHeight: .infinity)
+                                .frame(minWidth: 380, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                                .transition(.move(edge: .trailing))
                         }
                     }
                 }
@@ -56,24 +56,48 @@ struct ContentView: View {
 struct Toolbar: ToolbarContent {
     @Environment(AppModel.self) var app
     let repo: RepoModel
+    var title: String { app.headerTitle.isEmpty ? app.screen.rawValue : app.headerTitle }
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            Menu {
-                ForEach(app.repos) { r in
-                    Button("\(r.name) / \(r.mainBranch)") { app.selectedRepoID = r.id }
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                if let t = app.selectedTicket {
+                    Button(app.screen.rawValue) { app.selectedTicket = nil }.buttonStyle(.plain)
+                        .font(Theme.headline).foregroundStyle(Theme.textSecondary)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.textTertiary)
+                    Text(t).font(Theme.headline)
+                } else if let l = app.landTicket {
+                    Button(app.screen.rawValue) { app.landTicket = nil }.buttonStyle(.plain)
+                        .font(Theme.headline).foregroundStyle(Theme.textSecondary)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.textTertiary)
+                    Text(l.isEmpty ? "Land" : "Land \(l)").font(Theme.headline)
+                } else {
+                    Text(title).font(Theme.headline)
+                    if !app.headerFacts.isEmpty {
+                        Text(app.headerFacts).font(Theme.caption).foregroundStyle(Theme.textSecondary).monospacedDigit().lineLimit(1)
+                    }
                 }
-                Divider()
-                Button("Open Repo…") { OpenRepo.run(app) }
-            } label: {
-                Text("\(repo.name) / \(repo.mainBranch)").font(Theme.body.weight(.semibold))
             }
+            .padding(.leading, Space.xs)
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            Button { app.showSearch = true } label: { Label("Search ⌘K", systemImage: "magnifyingglass") }
+            Button { app.showSearch = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11))
+                    Text("Search").font(Theme.caption)
+                    Spacer()
+                    Text("⌘K").font(Theme.micro).foregroundStyle(Theme.textTertiary)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.border))
+                }
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, Space.s).frame(width: 180, height: 26)
+                .background(Theme.surface2, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+            }
+            .buttonStyle(.plain).help("Search tickets, agents, notes (⌘K)")
             primary
-            Button { app.rightPane = app.rightPane == .terminal ? .none : .terminal } label: {
-                Label("Terminal", systemImage: "terminal")
-            }.help("Show or hide the live terminal (⌘⌥T)")
+            Button { withAnimation(.snappy(duration: 0.28)) { app.rightPane = app.rightPane == .terminal ? .none : .terminal } } label: {
+                Image(systemName: "terminal")
+            }.buttonStyle(.icon).help("Show or hide the live terminal (⌘⌥T)")
         }
     }
 
@@ -81,12 +105,12 @@ struct Toolbar: ToolbarContent {
         if app.landTicket != nil {
             EmptyView()
         } else if app.selectedTicket != nil {
-            Button("Comment") { NotificationCenter.default.post(name: .focusComment, object: nil) }
+            Button("Comment") { NotificationCenter.default.post(name: .focusComment, object: nil) }.buttonStyle(.ghost)
         } else {
             switch app.screen {
-            case .board: Button("New ticket") { app.newTicketSheet = true }.buttonStyle(.borderedProminent).tint(Theme.accent)
+            case .board: Button { app.newTicketSheet = true } label: { HStack(spacing: 4) { Image(systemName: "plus"); Text("New ticket") } }.buttonStyle(.primary)
             case .start: EmptyView()
-            default: Button("+ Start session") { app.open(.start) }.buttonStyle(.borderedProminent).tint(Theme.accent)
+            default: Button { app.open(.start) } label: { HStack(spacing: 4) { Image(systemName: "plus"); Text("Start session") } }.buttonStyle(.primary)
             }
         }
     }

@@ -75,7 +75,7 @@ struct LandView: View {
                     if let hint { Text(hint).font(Theme.body.weight(.medium)).foregroundStyle(Theme.accent) }
                     HStack {
                         if let lead {
-                            Button("Yes, land it") { answer(lead, accept: true) }.buttonStyle(.borderedProminent).tint(Theme.accent)
+                            Button("Yes, land it") { answer(lead, accept: true) }.buttonStyle(.primary)
                             Button("Not yet") { answer(lead, accept: false) }
                         } else if t.status == "in-review" {
                             Text("\(t.lead.isEmpty ? "The lead" : t.lead) hasn’t asked to land this yet.").foregroundStyle(.secondary)
@@ -257,7 +257,7 @@ struct StandupView: View {
         let report = day.isEmpty ? nil : repo.report(day)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ScreenHeader(title: "Stand-up", subtitle: report?.generatedLine ?? "") {
+                ScreenHeader(title: "Stand-up", subtitle: standupFacts(report?.generatedLine ?? "")) {
                     HStack {
                         Picker("", selection: $day) { ForEach(repo.snap.reportDays, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(width: 140)
                         if day == today || repo.snap.reportDays.isEmpty {
@@ -319,4 +319,10 @@ struct StandupView: View {
         }
         return groups.sorted { $0.key < $1.key }
     }
+}
+
+/// "Generated 2026-12-19T20:47:27+05:30 by …" → "Generated 20:47".
+func standupFacts(_ line: String) -> String {
+    guard let r = line.range(of: #"T(\d\d:\d\d)"#, options: .regularExpression) else { return line }
+    return "Generated " + line[r].dropFirst()
 }

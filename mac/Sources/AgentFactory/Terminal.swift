@@ -26,8 +26,10 @@ final class TerminalSlot {
     init(fontSize: Double = 12) {
         view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         view.font = Theme.terminalFont(fontSize)
-        view.nativeBackgroundColor = NSColor(white: 0.08, alpha: 1)
+        view.nativeBackgroundColor = Theme.terminalNS
         view.nativeForegroundColor = NSColor(white: 0.9, alpha: 1)
+        view.caretColor = NSColor(Theme.accent)
+        view.installColors(Theme.ansi)
         view.processDelegate = delegate
         delegate.onExit = { [weak self] in Task { @MainActor in self?.running = false } }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
@@ -171,9 +173,15 @@ struct TerminalPaneView: View {
         VStack(spacing: 0) {
             header
             if slot.mode == .type, let s = session {
-                Text("Typing into \(s.displayName)")
-                    .font(Theme.small.weight(.medium)).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).padding(.vertical, 3).background(Theme.accent)
+                HStack(spacing: 6) {
+                    Image(systemName: "keyboard").font(.system(size: 10))
+                    Text("Typing into \(s.displayName). Keys go straight to the agent.")
+                    Spacer()
+                    Button("Stop typing") { slot.setMode(.watch) }.buttonStyle(.plain).font(Theme.caption.weight(.medium))
+                }
+                .font(Theme.caption).foregroundStyle(Theme.accentText)
+                .padding(.horizontal, Space.m).frame(height: 28)
+                .background(Theme.accentSoft)
             }
             content
         }
@@ -202,35 +210,37 @@ struct TerminalPaneView: View {
 
     @ViewBuilder var header: some View {
         if let s = session {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(s.displayName).font(Theme.body.weight(.semibold))
-                        StatusChip(status: s.status)
-                        RuntimeBadge(runtime: s.runtime, show: repo.snap.roles.hasRuntimeColumn)
-                    }
-                    Text([s.role, s.lead.isEmpty ? nil : "lead \(s.lead)", s.ticket.isEmpty ? nil : s.ticket].compactMap { $0 }.joined(separator: " · "))
-                        .font(Theme.small).foregroundStyle(.secondary)
-                }
-                Spacer()
+            HStack(spacing: Space.s) {
+                StatusDot(status: s.status, size: 8)
+                Text(s.displayName).font(Theme.headline).lineLimit(1).layoutPriority(2)
+                if !s.ticket.isEmpty { Button { app.openTicket(s.ticket) } label: { TicketKey(key: s.ticket) }.buttonStyle(.plain).help("Open \(s.ticket)") }
+                Text(s.status.label).font(Theme.caption).foregroundStyle(s.status.isWaiting ? Theme.accentText : Theme.textSecondary).lineLimit(1).layoutPriority(1)
+                if s.runtime == "codex" { RuntimeBadge(runtime: s.runtime) }
+                Spacer(minLength: Space.s)
                 if !s.isHuman, repo.pane(for: s.name) != nil {
-                    Picker("", selection: Binding(get: { slot.mode == .type }, set: { slot.setMode($0 ? .type : .watch) })) {
-                        Text("Watch").tag(false); Text("Type").tag(true)
+                    Button { slot.setMode(slot.mode == .type ? .watch : .type) } label: {
+                        Image(systemName: slot.mode == .type ? "keyboard.fill" : "keyboard")
                     }
-                    .pickerStyle(.segmented).frame(width: 120).help("⌘⌥E")
+                    .buttonStyle(.icon).foregroundStyle(slot.mode == .type ? Theme.accentText : Theme.textSecondary)
+                    .help(slot.mode == .type ? "Typing: click to go back to watching (⌘⌥E)" : "Type into this agent (⌘⌥E)")
                     .keyboardShortcut("e", modifiers: [.command, .option])
                 }
+                Button { app.composeTo = ComposeTarget(to: s.name, ticket: s.ticket) } label: { Image(systemName: "bubble.left") }
+                    .buttonStyle(.icon).disabled(!repo.snap.hasMsg || s.isHuman).help("Message \(s.displayName)")
+                if let popOut { Button { popOut() } label: { Image(systemName: "arrow.up.forward.square") }.buttonStyle(.icon).help("Pop out") }
                 Menu {
-                    Button("Message…") { app.composeTo = ComposeTarget(to: s.name, ticket: s.ticket) }.disabled(!repo.snap.hasMsg || s.isHuman)
                     Button("History") { showHistory = true }.disabled(repo.pane(for: s.name) == nil)
                     Button("Open in iTerm") { Task { await repo.run(.agentOpen()) } }
-                    if let popOut { Button("Pop out") { popOut() } }
+                    Button("Session details") { app.openSession(s.id) }
                     if s.status == .crashed || s.status == .ended { Button("Resume") { Task { await repo.run(.agentResume(s.name)) } } }
-                } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton).frame(width: 30)
+                } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.button).buttonStyle(.icon).menuIndicator(.hidden).fixedSize()
+                Button { withAnimation(.snappy(duration: 0.28)) { app.rightPane = .none } } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.icon).help("Close")
             }
-            .padding(10)
-            Divider()
+            .padding(.horizontal, Space.m).frame(height: 40)
+            .background(Theme.surface1)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 1) }
         }
     }
 
@@ -245,13 +255,17 @@ struct TerminalPaneView: View {
                 if p.dead {
                     ZStack(alignment: .bottom) {
                         PanePreview(text: repo.tmux?.capture(p.paneId, lines: 60) ?? "").opacity(0.45)
-                        HStack {
-                            Text("exited\(p.deadStatus.map { " (\($0))" } ?? "")").font(Theme.body.weight(.medium))
-                            Button("Resume") { Task { await repo.run(.agentResume(s.name)) } }.buttonStyle(.borderedProminent).tint(Theme.accent)
-                        }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding()
+                        HStack(spacing: Space.s) {
+                            StatusDot(status: .crashed, size: 7)
+                            Text("Exited\(p.deadStatus.map { " with status \($0)" } ?? "")").font(Theme.label)
+                            Spacer()
+                            Button("Resume") { Task { await repo.run(.agentResume(s.name)) } }.buttonStyle(.primary)
+                        }
+                        .padding(Space.m).surface(radius: Radius.card, raised: true).padding(Space.m)
                     }
                 } else {
-                    TerminalHost(view: slot.view).frame(minWidth: 400)
+                    TerminalHost(view: slot.view).frame(minWidth: 360)
+                        .padding(Space.m).background(Color(nsColor: Theme.terminalNS))
                 }
             } else {
                 EmptyCard(title: "Not running", message: "No tmux window is named \(s.name).",
@@ -299,4 +313,15 @@ struct HistoryView: View {
     }
 
     func load() { text = repo.tmux?.history(pane.paneId) ?? "" }
+}
+
+extension Theme {
+    static let terminalNS = NSColor(srgbRed: 0x0E / 255, green: 0x0F / 255, blue: 0x13 / 255, alpha: 1)
+    /// A calm ANSI palette tuned to the app: no neon, readable on the near-black terminal.
+    static let ansi: [SwiftTerm.Color] = [
+        0x1A1C22, 0xE5676B, 0x4CB782, 0xE2B54C, 0x6E7CF2, 0xB07CE8, 0x4DB6C4, 0xC9CCD3,
+        0x5A5F6B, 0xF08A8D, 0x6FD3A0, 0xF0CC70, 0x939EFA, 0xC99CF2, 0x74CEDA, 0xF2F3F5,
+    ].map { v in
+        SwiftTerm.Color(red: UInt16((v >> 16) & 0xFF) * 257, green: UInt16((v >> 8) & 0xFF) * 257, blue: UInt16(v & 0xFF) * 257)
+    }
 }

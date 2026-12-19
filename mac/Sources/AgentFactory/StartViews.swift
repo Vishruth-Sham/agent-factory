@@ -64,7 +64,7 @@ struct StartSessionView: View {
                     }
                     HStack(spacing: 6) {
                         ForEach([("opus", "high"), ("sonnet", "medium"), ("haiku", "low")], id: \.0) { m, e in
-                            Button("\(m)·\(e)") { o.model = m; o.effort = e }.buttonStyle(.bordered).controlSize(.small)
+                            Button("\(m)·\(e)") { o.model = m; o.effort = e }.buttonStyle(.ghost).controlSize(.small)
                         }
                     }
                     if repo.snap.roles.hasRuntimeColumn {
@@ -148,7 +148,7 @@ struct SearchSheet: View {
         var out: [Hit] = []
         let agentQ = s.hasPrefix("@") ? String(s.dropFirst()) : s
         for x in repo.team.sessions where !x.isHuman && (agentQ.isEmpty || x.name.localizedCaseInsensitiveContains(agentQ)) {
-            out.append(Hit(id: "s" + x.id, label: "@\(x.name)", detail: "\(x.role) · \(x.status.word)", go: { app.openTerminal(x.id) }))
+            out.append(Hit(id: "s" + x.id, label: "@\(x.name)", detail: "\(x.role) · \(x.status.label)", go: { app.openTerminal(x.id) }))
         }
         if !s.hasPrefix("@") {
             for t in repo.snap.tickets where t.key.localizedCaseInsensitiveContains(s) || t.title.localizedCaseInsensitiveContains(s) {
@@ -222,6 +222,7 @@ struct SettingsView: View {
                 }
                 Section("General") {
                     Toggle("Show menu bar icon", isOn: $prefs.showMenuBar)
+                    Toggle("Show Overview, Teams and Assign in the sidebar", isOn: $prefs.classicScreens)
                     Toggle("One-click approvals (checks the visible prompt, then sends the key)", isOn: $prefs.oneClickApprovals)
                     Stepper("Terminal font size: \(Int(prefs.terminalFontSize))", value: $prefs.terminalFontSize, in: 9...20)
                     Stepper("Type returns to Watch after \(prefs.typeAutoReturnMinutes) min", value: $prefs.typeAutoReturnMinutes, in: 1...60)
@@ -299,7 +300,7 @@ struct MenuBarContent: View {
                 }
                 ForEach(r.team.sessions.filter { $0.status == .crashed || { if case .stale = $0.status { return true }; return false }($0) }) { s in
                     HStack {
-                        Text("\(s.status.glyph) \(s.displayName) \(s.status.word)").font(Theme.small)
+                        Text("\(s.displayName) · \(s.status.label)").font(Theme.small)
                         Spacer()
                         Button("Resume") { Task { await r.run(.agentResume(s.name)) } }.controlSize(.small)
                     }

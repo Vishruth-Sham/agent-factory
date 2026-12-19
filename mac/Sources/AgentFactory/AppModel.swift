@@ -24,6 +24,14 @@ enum Screen: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+extension Screen {
+    /// The sidebar's screens: the redesign's six, or all of them with classic screens on.
+    static func nav(classic: Bool) -> [Screen] {
+        classic ? [.map, .overview, .teams, .board, .assign, .messages, .notes, .sessions, .standup]
+                : [.map, .board, .messages, .notes, .sessions, .standup]
+    }
+}
+
 enum RightPane: Equatable { case none, inspector, terminal }
 
 /// Where the app is: which repo, which screen, what's selected, what's in the right-hand pane.
@@ -39,7 +47,10 @@ final class AppModel {
             if rightPane == .terminal { rightPane = .none }
         }
     }
-    var screen: Screen = .map
+    var screen: Screen = .map { didSet { if screen != oldValue { headerTitle = ""; headerFacts = "" } } }
+    /// The current screen's title and one line of facts, shown in the toolbar (set by ScreenHeader).
+    var headerTitle = ""
+    var headerFacts = ""
     var selectedTicket: String?            // ticket detail open
     var selectedSession: String?           // session id/name with terminal or inspector
     var rightPane: RightPane = .none
@@ -165,6 +176,8 @@ final class Prefs {
     var typeAutoReturnMinutes: Int { didSet { d.set(typeAutoReturnMinutes, forKey: "typeReturn") } }
     var oneClickApprovals: Bool { didSet { d.set(oneClickApprovals, forKey: "oneClick") } }
     var showMenuBar: Bool { didSet { d.set(showMenuBar, forKey: "menuBar") } }
+    /// Show Overview, Teams and Assign in the sidebar too (the redesign folds them into Agents and Board).
+    var classicScreens: Bool { didSet { d.set(classicScreens, forKey: "classicScreens") } }
 
     static let notifyKinds = ["needs you", "crashed", "merged", "notes", "stale", "blocked", "untriaged"]
 
@@ -178,5 +191,6 @@ final class Prefs {
         typeAutoReturnMinutes = d.object(forKey: "typeReturn") as? Int ?? 5
         oneClickApprovals = d.bool(forKey: "oneClick")
         showMenuBar = d.object(forKey: "menuBar") as? Bool ?? true
+        classicScreens = d.bool(forKey: "classicScreens")
     }
 }
