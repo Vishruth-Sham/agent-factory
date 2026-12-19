@@ -1,0 +1,15 @@
+{
+ "session_id": "s-human01",
+ "name": "",
+ "role": "human",
+ "ticket": "",
+ "state": "idle",
+ "since": "2026-12-19T20:31:07+05:30",
+ "pid": 1,
+ "last_action": "Read README.md",
+ "notes_seen": "",
+ "asked_tool": "",
+ "asked_command": "",
+ "asked_ticket": "",
+ "updated_at": "2026-12-19T20:31:07+05:30"
+}

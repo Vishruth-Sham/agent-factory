@@ -1,0 +1,194 @@
+import Foundation
+import Testing
+@testable import AgentFactoryCore
+
+/// Swift ports against answers produced by the Python code (scripts/make-fixtures.py), so the two
+/// can't drift silently.
+struct Golden {
+    static let dir = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!
+    static let repo = dir.appendingPathComponent("shop-web")
+    static let answers: [String: Any] = {
+        let d = try! Data(contentsOf: dir.appendingPathComponent("answers.json"))
+        return try! JSONSerialization.jsonObject(with: d) as! [String: Any]
+    }()
+    static let snap = SnapshotLoader(root: repo).load()
+    static let dead = 999_999
+    static let clock = Clock(now: ISOTime.parse((answers["tickets"] as! [String: [String: String]])["WEB-002"]!["updated"])!
+                                 .addingTimeInterval(60), pidAlive: { $0 != dead })
+    static var team: Team { Team(snap, clock: clock) }
+    static func a<T>(_ k: String) -> T { answers[k] as! T }
+}
+
+@Test func config() {
+    let want: [String: String] = Golden.a("config")
+    #expect(Golden.snap.config.values == want)
+    #expect(Golden.snap.config.ticketPrefix == "WEB")
+}
+
+@Test func roles() {
+    let want: [String: [String: Any]] = Golden.a("roles")
+    #expect(Set(Golden.snap.roles.byRole.keys) == Set(want.keys))
+    for (role, w) in want {
+        let r = Golden.snap.roles.byRole[role]!
+        #expect(r.model == w["model"] as! String && r.effort == w["effort"] as! String)
+        #expect(r.worktree == w["worktree"] as! Bool && r.runtime == w["runtime"] as! String)
+    }
+    #expect(Golden.snap.roles.hasRuntimeColumn)
+}
+
+@Test func inferRole() {
+    let want: [String: String] = Golden.a("infer_role")
+    for (name, role) in want { #expect(Golden.snap.roles.inferRole(name) == role, "\(name)") }
+}
+
+@Test func registry() {
+    #expect(Golden.snap.registry.count == Golden.a("registry_rows") as Int)
+    let want: [String: String] = Golden.a("latest_by_name")
+    #expect(Registry.latestByName(Golden.snap.registry).mapValues(\.sessionId) == want)
+    #expect(Registry.leads(Golden.snap.registry) == Golden.a("leads") as [String])
+}
+
+@Test func tickets() {
+    let want: [String: [String: String]] = Golden.a("tickets")
+    let bodies: [String: String] = Golden.a("ticket_bodies")
+    #expect(Set(Golden.snap.tickets.map(\.key)) == Set(want.keys))
+    for t in Golden.snap.tickets {
+        #expect(t.fields == want[t.key]!, "\(t.key)")
+        #expect(t.body == bodies[t.key]!)
+    }
+    let links: [String: [[String]]] = Golden.a("links")
+    for t in Golden.snap.tickets {
+        #expect(Golden.snap.links(t).map { [$0.kind, $0.other] } == links[t.key]!)
+    }
+    let t2 = Golden.snap.ticket("web-002")!
+    #expect(t2.comments.count == 1 && t2.comments[0].text.contains("\n@eng-cart check rounding."))
+    #expect(t2.history.last?.text == "status in-progress → in-review")
+    #expect(t2.summaryLine == "Apply line discounts before summing.")
+}
+
+@Test func transitions() {
+    let want: [String: [String]] = Golden.a("transitions")
+    #expect(Ticket.transitions.mapValues { $0.sorted() } == want)
+}
+
+@Test func notes() {
+    let want: [[String: String]] = Golden.a("notes")
+    #expect(Golden.snap.notes.map { ["at": $0.at, "who": $0.who, "ticket": $0.ticket, "text": $0.text] } == want)
+}
+
+@Test func handoffs() {
+    let want: [String: [String]] = Golden.a("handoff_problems")
+    let commits: [String] = Golden.a("commits")
+    let s = Golden.snap
+    for (key, eng) in [("WEB-002", "eng-cart"), ("WEB-003", "eng-search")] {
+        let got = s.handoff(engineer: eng, key: key)!.problems(keyPattern: s.config.keyPattern, prefix: "WEB",
+                                                               commitExists: { commits.contains($0) })
+        #expect(got == want[key]!, "\(key)")
+    }
+    #expect(s.handoff(engineer: "eng-cart", key: "WEB-002")!.counts == ["executed": 12, "passed": 12, "failed": 0, "skipped": 0])
+}
+
+@Test func engineersAndWaiting() {
+    let want: [[String: Any]] = Golden.a("engineers")
+    let got = Golden.team.engineers
+    #expect(got.count == want.count)
+    for (g, w) in zip(got, want) {
+        #expect(g.name == w["name"] as! String && g.lead == w["lead"] as! String && g.state == w["state"] as! String)
+        #expect(g.busy == w["busy"] as! [String] && g.free == w["free"] as! Bool, "\(g.name)")
+    }
+    #expect(Golden.team.waitingTickets.map(\.key) == Golden.a("waiting_tickets") as [String])
+}
+
+@Test func sessionStates() {
+    let want: [String: String] = Golden.a("status_states")
+    let team = Golden.team
+    let words: [String: String] = ["dead (crashed)": "crashed", "waiting for you": "waiting on you"]
+    for (name, state) in want {
+        let s = team.byName[name] ?? team.sessions.first { $0.sessionId == name }
+        #expect(s?.status.word == (words[state] ?? state), "\(name)")
+    }
+    #expect(team.needsYou.map(\.name) == ["lead-web"])
+    #expect(team.crashed.map(\.name) == ["qa"])
+    #expect(team.byName["s-human01"]?.displayName == "(you) s-huma")
+}
+
+@Test func brief() {
+    let want: String = Golden.a("brief")
+    #expect(Golden.team.brief == want.lines)
+}
+
+@Test func ownershipAndProtected() {
+    let owns: [String: Bool] = Golden.a("owns")
+    for (k, v) in owns {
+        let (n, _, p) = k.partition(" ")
+        #expect(Golden.snap.ownership.owns(n, p) == v, "\(k)")
+    }
+    let prot: [String: Bool] = Golden.a("is_protected")
+    for (p, v) in prot { #expect(Golden.snap.config.isProtected(p) == v, "\(p)") }
+}
+
+@Test func messagesAndInbox() {
+    let s = Golden.snap
+    #expect(s.messages.count == 4)
+    let q = s.messages.first { $0.from == "human" }!
+    #expect(q.to == "eng-search" && q.queued && q.ticketAndText == ("WEB-003", "keep the debounce under 200 ms"))
+    #expect(s.inbox["eng-search"]?.first?.text == "keep the debounce under 200 ms")
+    #expect(Golden.team.proposals.map(\.key) == ["WEB-003"] || Golden.team.proposals.isEmpty)
+    #expect(s.awayMinutes == Golden.a("away_minutes") as Int)
+}
+
+@Test func conversation() {
+    let day = Golden.snap.conversationDays["eng-search"]!.first!
+    let turns = SnapshotLoader(root: Golden.repo).conversation(name: "eng-search", day: day)
+    #expect(turns.count == 2)
+    #expect(turns[0].who == "human" && turns[0].prompt == "Start on WEB-003." && turns[0].answer == "Done: debounce is 150 ms.")
+    #expect(turns[0].actions == ["changed: src/search/box.js", "commit: abc1234 Debounce"])
+    #expect(turns[1].fromName == "human" && turns[1].who == "message from human")
+    #expect(ConversationTurn.kind(of: turns[1].actions[0]) == "✗ refused")
+}
+
+@Test func report() {
+    let day = Golden.snap.reportDays.first!
+    let r = SnapshotLoader(root: Golden.repo).report(day: day)!
+    #expect(r.generatedLine.hasPrefix("Generated "))
+    #expect(r.ticketsByStatus.map(\.status) == ["in-review", "in-progress", "blocked", "todo", "backlog", "wontfix"])
+    #expect(!r.changesToday.isEmpty)
+}
+
+@Test func halfWrittenStateKeepsRow() {
+    #expect(Golden.snap.unreadableStates.contains("s-half"))
+    #expect(Golden.snap.states["s-x.4242"] == nil)
+}
+
+@Test func timeRules() {
+    let s = Golden.snap
+    let lead = Golden.team.byName["lead-web"]!
+    let since = ISOTime.parse(lead.state.since)!
+    let later = Team(s, clock: Clock(now: since.addingTimeInterval(11 * 60), pidAlive: { $0 != Golden.dead }))
+    #expect(later.byName["lead-web"]!.status == .needsYou)
+    let search = later.byName["eng-search"]!
+    #expect(search.status == .working)
+    let stale = Team(s, clock: Clock(now: since.addingTimeInterval(25 * 60), pidAlive: { $0 != Golden.dead }))
+    if case .stale = stale.byName["eng-search"]!.status {} else { Issue.record("expected stale") }
+}
+
+@Test func landAsk() {
+    let t = Golden.team
+    let lead = t.byName["lead-web"]!
+    #expect(t.isLandAsk(lead))
+    #expect(t.askedTicket(lead) == "WEB-002")
+    var bare = lead
+    bare.state.raw["asked_ticket"] = ""; bare.state.raw["asked_command"] = ""
+    #expect(t.askedTicket(bare, paneText: "Bash(agentops/bin/land WEB-002)") == "WEB-002")
+    #expect(t.askedTicket(bare) == "WEB-002")   // the lead's only in-review ticket
+}
+
+@Test func commandsAndMentions() {
+    var o = HarnessCommand.StartOptions()
+    o.name = "eng-pay"; o.lead = "lead-web"; o.ticket = "WEB-007"
+    #expect(HarnessCommand.agentStart(o).args == ["start", "eng-pay", "--lead", "lead-web", "--ticket", "WEB-007"])
+    #expect(HarnessCommand.msg("eng-cart", "hi", ticket: "WEB-002").args == ["eng-cart", "--ticket", "WEB-002", "--file", "-"])
+    #expect(mentions(in: "@eng-cart please, and (@lead-web). email a@b.c") == ["eng-cart", "lead-web"])
+    let env = LoginEnvironment.clean(["PATH": "/usr/bin", "AGENT_NAME": "x", "TMUX": "y", "HOME": "/h"])
+    #expect(env["AGENT_NAME"] == nil && env["TMUX"] == nil && env["PATH"]!.hasPrefix("/usr/bin:/opt/homebrew/bin"))
+}
