@@ -3,13 +3,17 @@
 #
 #   scripts/build-app.sh            → build/Agent Factory.app (release, ad-hoc signed)
 #   scripts/build-app.sh --debug    → debug build
+#   scripts/build-app.sh --install  → also copy it to /Applications (or ~/Applications) and open it
 #
 # The app is not sandboxed (it runs tmux, python3, git and gh) and is signed ad hoc; for a
 # Developer ID build, re-sign the bundle with your identity and notarize it.
 set -eu
 cd "$(dirname "$0")/.."
 CONFIG=release
-[ "${1:-}" = "--debug" ] && CONFIG=debug
+INSTALL=0
+for a in "$@"; do
+  case "$a" in --debug) CONFIG=debug ;; --install) INSTALL=1 ;; esac
+done
 swift build -c "$CONFIG" --product AgentFactory
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 APP="build/Agent Factory.app"
@@ -42,3 +46,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --deep --sign - "$APP" >/dev/null
 echo "built: $(pwd)/$APP"
+
+if [ "$INSTALL" = 1 ]; then
+  DEST=/Applications
+  [ -w "$DEST" ] || { DEST="$HOME/Applications"; mkdir -p "$DEST"; }
+  osascript -e 'quit app id "dev.agent-factory.mac"' >/dev/null 2>&1 || true
+  rm -rf "$DEST/Agent Factory.app"
+  cp -R "$APP" "$DEST/Agent Factory.app"
+  # register with Launch Services so Spotlight, Launchpad and the Dock pick up the icon at once
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/Agent Factory.app" >/dev/null 2>&1 || true
+  echo "installed: $DEST/Agent Factory.app"
+  open "$DEST/Agent Factory.app"
+fi
