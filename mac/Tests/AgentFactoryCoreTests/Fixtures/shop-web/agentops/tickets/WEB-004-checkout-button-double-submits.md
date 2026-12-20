@@ -9,8 +9,8 @@ reporter: qa
 assignee:
 lead:
 links:
-created: 2026-12-19T20:47:25+05:30
-updated: 2026-12-19T20:47:25+05:30
+created: 2026-12-20T07:23:30+00:00
+updated: 2026-12-20T07:23:30+00:00
 fixed_in:
 verify:
 ---
@@ -20,4 +20,4 @@ verify:
 ## Comments
 
 ## History
-- 2026-12-19T20:47:25+05:30 · human · created (bug, backlog)
+- 2026-12-20T07:23:30+00:00 · human · created (bug, backlog)

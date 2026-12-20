@@ -4,7 +4,13 @@ A native SwiftUI app that shows and drives an agent-factory team: the Agents can
 Sessions with live tmux terminals (Watch or Type), Messages, Shared notes, Land, Stand-up,
 notifications and a menu bar item. Overview, Teams and Assign are folded into Agents and Board; a
 switch in Settings brings them back to the sidebar. The files under `agentops/` stay the source of truth; the app
-writes only through `agentops/bin` (plus `agentops/away-minutes`) and never runs a real `land` itself.
+writes only through `af` (plus `agentops/away-minutes`) and never runs a real `land` itself.
+
+The app carries agent-factory inside it (`Contents/Resources/agent-factory`: `install.py` and
+`harness/`) and installs or updates it in `~/.agent-factory` at every launch; commands run as
+`~/.agent-factory/current/bin/af`. Nothing goes into a repo but its records and settings. A repo
+without `agentops/config` shows **Set Up** (`af init`); one with the old in-repo code shows
+**Migrate** (`af migrate`). During `swift run`, set `AFAPP_HARNESS` to an agent-factory checkout.
 
 ## Build
 
@@ -19,7 +25,7 @@ Needs macOS 14+, the Command Line Tools (no Xcode), tmux 3.2+ and python3.
 ## Try it on a demo team
 
     python3 scripts/make-fixtures.py --keep /tmp/demo      # a throwaway shop-web repo
-    scripts/fake-team.sh afdemo agents-shop-web            # fake agents in tmux
+    scripts/fake-team.sh afdemo agents-shop-web            # fake agents in tmux (session name: tmux_session in its config)
     AFAPP_TMUX_SOCKET=afdemo AFAPP_REPO=/tmp/demo/shop-web "build/Agent Factory.app/Contents/MacOS/AgentFactory"
 
 ## Recording a demo

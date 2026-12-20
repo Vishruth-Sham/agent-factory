@@ -192,3 +192,22 @@ struct Golden {
     let env = LoginEnvironment.clean(["PATH": "/usr/bin", "AGENT_NAME": "x", "TMUX": "y", "HOME": "/h"])
     #expect(env["AGENT_NAME"] == nil && env["TMUX"] == nil && env["PATH"]!.hasPrefix("/usr/bin:/opt/homebrew/bin"))
 }
+
+@Test func registryKeepsMachinePathsLocal() {
+    let shared = (try? String(contentsOf: Golden.repo.appendingPathComponent("agentops/sessions.tsv"), encoding: .utf8)) ?? ""
+    #expect(!shared.isEmpty && !shared.contains("/REPO"))   // the committed half has no machine paths
+    let rows = Registry.merge(
+        Registry.parse("started_at\tname\tsession_id\tcwd\ttranscript_path\nT1\teng-a\ts-1\t.worktrees/eng-a\t\nT2\tlead\ts-2\t.\t\nT3\tqa\ts-3\t.worktrees/qa\t\n"),
+        local: "session_id\tstarted_at\tcwd\ttranscript_path\ns-1\tT1\t/Users/me/r/.worktrees/eng-a\t/Users/me/t.jsonl\n",
+        root: URL(fileURLWithPath: "/r"))
+    #expect(rows[0]["cwd"] == "/Users/me/r/.worktrees/eng-a")
+    #expect(rows[0]["transcript_path"] == "/Users/me/t.jsonl")
+    #expect(rows[1]["cwd"] == "/r")
+    #expect(rows[2]["cwd"] == "/r/.worktrees/qa")
+    #expect(rows[2]["transcript_path"] == "")
+}
+
+@Test func repoSetup() {
+    #expect(RepoSetup.of(Golden.repo) == .ready)
+    #expect(RepoSetup.of(URL(fileURLWithPath: "/nonexistent")) == .notSetUp)
+}

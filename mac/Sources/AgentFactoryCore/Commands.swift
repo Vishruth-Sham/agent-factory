@@ -41,7 +41,7 @@ public enum LoginEnvironment {
     }
 }
 
-/// One agentops/bin call: the program, its arguments as an array, and text for stdin (`--file -`).
+/// One `af` call: the command, its arguments as an array, and text for stdin (`--file -`).
 public struct HarnessCommand: Equatable, Sendable, Identifiable {
     public var id = UUID()
     public var program: String          // "agent", "ticket", "msg", "note", "report", "who", "transcripts"
@@ -53,7 +53,7 @@ public struct HarnessCommand: Equatable, Sendable, Identifiable {
     }
 
     public var display: String {
-        (["agentops/bin/\(program)"] + args.map { $0.contains(" ") || $0.isEmpty ? "'\($0)'" : $0 }).joined(separator: " ")
+        (["af", program] + args.map { $0.contains(" ") || $0.isEmpty ? "'\($0)'" : $0 }).joined(separator: " ")
             + (stdin != nil ? " < text" : "")
     }
 

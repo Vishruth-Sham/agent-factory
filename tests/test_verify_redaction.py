@@ -1,4 +1,4 @@
-"""scripts/verify must not save credential values. Uses a fake token and a copy of verify."""
+"""af verify must not save credential values. Uses a fake token and a copy of verify."""
 import os
 import shutil
 import subprocess
@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import ROOT
+from support import BIN, HARNESS, HOOKS, LIB, ROOT
 
-VERIFY = ROOT / "scripts" / "verify"
+VERIFY = BIN / "verify"
 FAKE = "fake-token-for-test-1234567890"
 CHILD = "import os; print(os.environ['APP_TOKEN']); print('Ran 1 test in 0.1s'); print('OK')"
 

@@ -4,9 +4,9 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
-from support import ROOT
+from support import BIN, HARNESS, HOOKS, LIB, ROOT
 
-loader = SourceFileLoader("bin_status_you", str(ROOT / "agentops" / "bin" / "status"))
+loader = SourceFileLoader("bin_status_you", str(BIN / "status"))
 status = module_from_spec(spec_from_loader(loader.name, loader))
 loader.exec_module(status)
 

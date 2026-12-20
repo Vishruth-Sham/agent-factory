@@ -7,8 +7,7 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from unittest import mock
 
-from support import ROOT
-BIN = ROOT / "agentops" / "bin"
+from support import BIN, HARNESS, HOOKS, LIB, ROOT
 
 
 def load(name):

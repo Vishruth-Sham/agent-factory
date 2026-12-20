@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Live view: who is doing what right now.
+
+  status            one snapshot
+  status --watch    refresh every 3 s (the dashboard pane runs this)
+  status --brief [--lead L]  only problems: needs you, dead, stale, blocked, untriaged (a lead's hook)
+  status --team     each lead and the engineers under it
+
+Reads agentops/state/*.json (written by hooks), agentops/sessions.tsv and the tickets. No tokens.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import agentops_common as c  # noqa: E402
+
+STALE_MIN = 20       # working with no tool call for this long → stale
+STUCK_HOURS = 2      # ticket in-progress/blocked untouched this long → stuck
+
+
+def minutes_since(ts: str) -> int | None:
+    t = c.parse_time(ts or "")
+    if not t:
+        return None
+    return int((dt.datetime.now().astimezone() - t).total_seconds() // 60)
+
+
+def fmt_age(m: int | None) -> str:
+    if m is None:
+        return "?"
+    return f"{m // 60}:{m % 60:02d}"
+
+
+TAIL_BYTES = 512 * 1024              # chunk read from the end of a transcript
+SCAN_LIMIT = 32 * TAIL_BYTES         # give up after 16 MB; the dashboard rereads every 3 s
+
+
+def lines_from_end(path: str):
+    """Yield a file's lines, newest first, reading backwards a chunk at a time up to SCAN_LIMIT."""
+    with open(path, "rb") as f:
+        end = f.seek(0, 2)
+        floor = max(0, end - SCAN_LIMIT)
+        partial = b""
+        while end > floor:
+            start = max(floor, end - TAIL_BYTES)
+            f.seek(start)
+            first, *rest = (f.read(end - start) + partial).split(b"\n")
+            yield from reversed(rest)
+            partial, end = first, start
+        yield partial
+
+
+def reply_family(line: bytes) -> str:
+    """"opus" for one of the session's own replies written by claude-opus-…; for a Codex transcript,
+    the model of a turn (its turn_context line, e.g. "gpt-6.3"); otherwise ""."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return ""
+    if isinstance(entry, dict) and entry.get("type") == "turn_context":
+        return str((entry.get("payload") or {}).get("model") or "")
+    # Subagent (sidechain) replies are not the session's model.
+    if not isinstance(entry, dict) or entry.get("type") != "assistant" or entry.get("isSidechain"):
+        return ""
+    # Model ids are claude-<family>-<version>; anything else ("<synthetic>") is ignored.
+    found = re.match(r"claude-([a-z]+)", (entry.get("message") or {}).get("model") or "")
+    return found.group(1) if found else ""
+
+
+def live_model(transcript: str) -> str:
+    """Model family of the session's latest reply, or "" when it can't be told."""
+    # Decision: read the transcript backwards. The registry only knows the launch model, which goes
+    # stale after /model. Rejected: one fixed tail, which silently missed a reply followed by large
+    # tool results. Limit: a reply more than SCAN_LIMIT from the end shows the launch model.
+    try:
+        return next(filter(None, map(reply_family, lines_from_end(transcript))), "")
+    except OSError:
+        return ""
+
+
+def sessions() -> list[dict]:
+    """Latest registry row per session id, merged with its live state."""
+    states = {s.get("session_id"): s for s in c.all_states()}
+    rows = {}
+    for row in c.read_registry():
+        rows[row["session_id"]] = row
+    out = []
+    for sid, row in rows.items():
+        st = states.get(sid, {})
+        state = st.get("state", "unknown")
+        if state != "ended" and st.get("pid") and not c.pid_alive(st["pid"]):
+            state = "dead (crashed)"
+        since = minutes_since(st.get("since", ""))
+        last = minutes_since(st.get("updated_at", ""))
+        if state == "working" and last is not None and last >= STALE_MIN:
+            state = f"stale ({last}m quiet)"
+        out.append({**row, **st, "state": state, "since_min": since})
+    return out
+
+
+RED, PLAIN = "\033[1;31m", "\033[0m"
+
+
+def away_minutes() -> int:
+    """Waiting this long means you're away from the laptop. Set in agentops/away-minutes."""
+    try:
+        return int((c.agentops_dir() / "away-minutes").read_text().strip())
+    except (OSError, ValueError):
+        return 10
+
+
+def you_column(state: str, waited: int | None, limit: int, color: bool) -> str:
+    """Blank unless the session waits on you; red once it has waited past the limit."""
+    if state != "waiting for you":
+        return " " * 9
+    if waited is None or waited < limit:
+        return "needs you"
+    return f"{RED}NEEDS YOU{PLAIN}" if color else "NEEDS YOU"
+
+
+OPEN_ORDER = ["blocked", "in-review", "in-progress", "todo", "backlog"]  # most urgent first
+ACTIVE = {"blocked", "in-review", "in-progress"}
+# Decision: the board shows recent tickets only. A done ticket stays 10 minutes;
+# a todo or backlog ticket untouched for a day is folded into one "older" line. Active work always shows.
+DONE_SHOWN_MIN = 10
+QUIET_TODO_MIN = 24 * 60
+WIDTH = 110
+
+
+def clip(text: str, width: int) -> str:
+    return text if len(text) <= width else text[: width - 1].rstrip() + "…"
+
+
+def description(ticket: dict) -> str:
+    """First line of the ticket's Description, without markdown or its leading label."""
+    _, found, rest = ticket.get("_body", "").partition("## Description")
+    first = next((line.strip() for line in rest.splitlines() if line.strip()), "") if found else ""
+    if first.startswith("## "):
+        return ""
+    return re.sub(r"^(Goal\.|Repro:)\s*", "", first.replace("**", "").replace("`", ""))
+
+
+def recent(ticket: dict, minutes: int) -> bool:
+    age = minutes_since(ticket.get("updated", ""))
+    return age is not None and age < minutes
+
+
+def ticket_table(tickets: list[dict]) -> list[str]:
+    """Active and recently touched open tickets, tickets done in the last few minutes, older todos in one line."""
+    work = [t for t in tickets if t.get("type") != "epic"]
+    open_ = sorted((t for t in work if t.get("status") in OPEN_ORDER),
+                   key=lambda t: OPEN_ORDER.index(t["status"]))
+    shown = [t for t in open_ if t["status"] in ACTIVE or recent(t, QUIET_TODO_MIN)]
+    older = [t["key"] for t in open_ if t not in shown]
+    done = sorted((t for t in work if t.get("status") == "done" and recent(t, DONE_SHOWN_MIN)),
+                  key=lambda t: t.get("updated", ""), reverse=True)
+    lines = ["", f"{'TICKET':8} {'STATUS':12} {'WHO':15} TITLE"]
+    for t in shown + done:
+        lines.append(clip(f"{t.get('key', ''):8} {t.get('status', ''):12} "
+                          f"{t.get('assignee', '')[:15]:15} {t.get('title', '')}", WIDTH))
+        if t.get("status") != "done" and description(t):
+            lines.append(clip(f"{'':37} {description(t)}", WIDTH))
+    if older:
+        lines.append(clip(f"older todo (untouched a day): {', '.join(older)}", WIDTH))
+    return lines if shown or done or older else []
+
+
+def snapshot(include_ended: bool = False) -> str:
+    tickets = c.all_tickets()
+    by_assignee = {}
+    for t in tickets:
+        if t.get("status") in {"in-progress", "blocked", "in-review"} and t.get("assignee"):
+            by_assignee.setdefault(t["assignee"], t)
+    lines = [f"agents · {dt.datetime.now().strftime('%a %d %b %H:%M:%S')}", ""]
+    header = (f"{'SESSION':13} {'ROLE':11} {'LEAD':10} {'MODEL':13} {'TICKET':16} {'STATE':20} {'SINCE':>5}  "
+              f"{'YOU':9}  LAST ACTION")
+    lines.append(header)
+    shown = 0
+    limit, color = away_minutes(), sys.stdout.isatty()  # no colour codes when piped
+    for s in sorted(sessions(), key=lambda s: s.get("started_at", "")):
+        if s["state"] == "ended" and not include_ended:
+            continue
+        name = s.get("name") or f"(you) {s['session_id'][:6]}"
+        t = by_assignee.get(s.get("name", ""))
+        ticket = s.get("ticket") or ""
+        if t:
+            ticket = f"{t['key']} {t['status'][:11]}"
+            if t["status"] == "blocked":
+                blk = [o for k, o in c.ticket_links(t) if k == "blocked-by"]
+                ticket = f"{t['key']} →{blk[0] if blk else '?'}"
+        state = s["state"]
+        flag = "  ◀ resume it" if state.startswith("dead") else ""
+        you = you_column(state, s["since_min"], limit, color)
+        current = live_model(s.get("transcript_path") or "") or s.get("model", "")
+        model = f"{current}·{s.get('effort','')}".strip("·")
+        lines.append(f"{name[:13]:13} {s.get('role','')[:11]:11} {(s.get('lead') or '')[:10]:10} {model[:13]:13} {ticket[:16]:16} "
+                     f"{state[:20]:20} {fmt_age(s['since_min']):>5}  {you}  {s.get('last_action','')[:60]}{flag}")
+        shown += 1
+    if not shown:
+        lines.append("(no live sessions)")
+    counts = {}
+    for t in tickets:
+        if t.get("type") != "epic":
+            counts[t.get("status")] = counts.get(t.get("status"), 0) + 1
+    untriaged = [t["key"] for t in tickets if t.get("type") == "bug" and t.get("status") == "backlog"]
+    board = " · ".join(f"{k} {counts.get(k, 0)}" for k in ["todo", "in-progress", "blocked", "in-review", "done"])
+    sync = c.state_dir() / ".transcripts-sync"
+    synced = fmt_age(minutes_since(sync.read_text().strip())) + " ago" if sync.exists() else "never"
+    lines += ["─" * 100,
+              f"board: {board}    untriaged bugs: {len(untriaged)}{' (' + ', '.join(untriaged) + ')' if untriaged else ''}"
+              f"    transcripts synced: {synced}"]
+    lines += ticket_table(tickets)
+    return "\n".join(lines)
+
+
+def teams(rows: list[dict]) -> str:
+    """Each lead with the sessions that report to it; then sessions with no lead."""
+    latest = {}
+    for r in rows:
+        if r.get("name"):
+            latest[r["name"]] = r
+    by_lead: dict[str, list[dict]] = {}
+    for r in latest.values():
+        if r.get("role") != "lead":
+            by_lead.setdefault(r.get("lead") or "", []).append(r)
+    lines = []
+    for lead in [n for n, r in latest.items() if r.get("role") == "lead"]:
+        lines.append(f"{lead}  [{latest[lead]['state']}]")
+        for r in sorted(by_lead.pop(lead, []), key=lambda r: r["name"]):
+            lines.append(f"  └ {r['name']:16} {r.get('ticket') or '':10} {r['state']}")
+    for lead, members in by_lead.items():  # a lead that never ran here, or no lead at all
+        lines.append(f"{lead or '(no lead)'}")
+        lines += [f"  └ {r['name']:16} {r.get('ticket') or '':10} {r['state']}" for r in members]
+    return "\n".join(lines) or "(no sessions)"
+
+
+def needs_me(rows: list[dict]) -> str:
+    """Only the sessions waiting on the human: name, how long, and what they asked."""
+    waiting = sorted((r for r in rows if r["state"] == "waiting for you"),
+                     key=lambda r: -(r["since_min"] or 0))
+    lines = [f"waiting on you · {dt.datetime.now().strftime('%H:%M:%S')}", ""]
+    lines += [clip(f"{r.get('name') or r['session_id'][:6]:15} {fmt_age(r['since_min']):>5}  "
+                   f"{r.get('last_action', '')}", WIDTH) for r in waiting]
+    return "\n".join(lines if waiting else lines + ["nobody is waiting on you"])
+
+
+def mine(owner: str, lead: str | None) -> bool:
+    """With several leads, each sees its own team's problems plus anything nobody leads."""
+    return lead is None or owner in ("", lead)
+
+
+def brief(lead: str | None = None) -> str:
+    """Problems only: injected into a lead's turns by a hook. Empty when all is well."""
+    out = []
+    tickets = c.all_tickets()
+    lead_of_ticket = {t["key"]: t.get("lead", "") for t in tickets}
+    for s in sessions():
+        name = s.get("name") or s["session_id"][:8]
+        if s.get("role") == "lead" or not mine(s.get("lead") or lead_of_ticket.get(s.get("ticket", ""), ""), lead):
+            continue
+        if s["state"].startswith("dead"):
+            out.append(f"{name}: crashed (no SessionEnd). Resume: af agent resume {name}")
+        elif s["state"].startswith("stale"):
+            out.append(f"{name}: {s['state']} on {s.get('ticket') or 'no ticket'}")
+        elif s["state"] == "waiting for you":
+            out.append(f"{name}: waiting for the human")
+    for t in tickets:
+        if not mine(t.get("lead", ""), lead):
+            continue
+        if t.get("type") == "bug" and t.get("status") == "backlog":
+            out.append(f"untriaged: {t['key']} {t.get('title','')}")
+        elif t.get("status") in {"in-progress", "blocked"}:
+            m = minutes_since(t.get("updated", ""))
+            if m is not None and m >= STUCK_HOURS * 60:
+                out.append(f"stuck: {t['key']} {t['status']} for {m // 60}h ({t.get('assignee') or 'unassigned'})")
+            if t.get("status") == "blocked":
+                on = [o + (f" (led by {lead_of_ticket[o]}: coordinate with them)"
+                           if lead and lead_of_ticket.get(o) not in ("", lead, None) else "")
+                      for k, o in c.ticket_links(t) if k == "blocked-by"]
+                out.append(f"blocked: {t['key']} ({t.get('assignee')}) on {', '.join(on) or '?'}")
+        elif t.get("status") == "in-review":
+            out.append(f"review waiting: {t['key']} from {t.get('assignee')}")
+    return "\n".join(out)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="status")
+    p.add_argument("--watch", action="store_true")
+    p.add_argument("--brief", action="store_true")
+    p.add_argument("--lead", help="with --brief: only this lead's team, plus what no lead owns")
+    p.add_argument("--team", action="store_true", help="the teams: each lead and the sessions under it")
+    p.add_argument("--all", action="store_true", help="include ended sessions")
+    p.add_argument("--needs-me", action="store_true", help="only the sessions waiting on you")
+    a = p.parse_args()
+    view = (lambda: needs_me(sessions())) if a.needs_me else (lambda: snapshot(a.all))
+    if a.brief:
+        print(brief(a.lead))
+        return
+    if a.team:
+        print(teams(sessions()))
+        return
+    if not a.watch:
+        print(view())
+        return
+    while True:
+        try:
+            text = view()
+        except Exception as e:  # the dashboard must not die on a half-written file
+            text = f"status error: {e}"
+        sys.stdout.write("\033[H\033[2J" + text + "\n")
+        sys.stdout.flush()
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    main()

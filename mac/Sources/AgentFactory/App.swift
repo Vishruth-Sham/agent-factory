@@ -90,10 +90,28 @@ enum OpenRepo {
         case .added: break
         case .notGit:
             alert("That folder isn’t a git repository.", "")
-        case .notInstalled(let main):
-            alert("agent-factory isn’t installed in this repo.",
-                  "Install it with:\n\npython3 <agent-factory>/install.py \(main.path) --prefix <KEY>")
+        case .oldInstall:
+            break  // added anyway (allowOld): the repo shows Migrate
+        case .notSetUp(let main):
+            // Set up writes agentops/config, roles.tsv, ownership.tsv, empty record folders and
+            // .gitignore lines. No code: that stays in ~/.agent-factory.
+            guard confirm("Set up \(main.lastPathComponent) for agent-factory?",
+                          "This adds the team’s settings and empty record folders under agentops/, and a few .gitignore lines. agent-factory’s code stays outside the repo. Nothing is committed.",
+                          button: "Set Up") else { return }
+            Task {
+                let r = await app.setUpRepo(main)
+                if !r.ok { alert("Set up failed.", (r.err.isEmpty ? r.out : r.err).trimmingCharacters(in: .whitespacesAndNewlines)) }
+            }
         }
+    }
+
+    @MainActor static func confirm(_ title: String, _ info: String, button: String) -> Bool {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = info
+        a.addButton(withTitle: button)
+        a.addButton(withTitle: "Cancel")
+        return a.runModal() == .alertFirstButtonReturn
     }
 
     @MainActor static func alert(_ title: String, _ info: String) {

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Move a repo set up before agent-factory 2.0 (code inside the repo) to the new layout.
+
+  af migrate [<repo>] [--dry-run]
+
+Removes the old code (hooks, role prompts, skills, agentops/bin and lib, scripts/verify and
+secret-scan, the Codex files); files you edited are kept and listed, for you to delete or move.
+Takes agent-factory's hooks out of .claude/settings.json (your own settings and the .env deny
+rules stay), moves the project section of CLAUDE.agent-factory.md into CLAUDE.md, moves
+.claude/ownership.tsv to agentops/, splits sessions.tsv (machine paths into the gitignored
+sessions.local.tsv) and stops committing away-minutes and transcript-dirs.txt.
+Records (tickets, handoffs, worklogs, conversations, notes, reports) are never touched.
+Refuses while any of the repo's sessions is running. Leaves one commit for the lead to make.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import repo_setup as rs  # noqa: E402
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="af migrate", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("repo", nargs="?", default=".", help="the git repository (default: this folder)")
+    p.add_argument("--dry-run", action="store_true", help="list what would change; change nothing")
+    a = p.parse_args()
+    root = rs.main_checkout(Path(a.repo).expanduser().resolve())
+    if root is None:
+        p.error(f"{a.repo} is not a git repository")
+    if not (root / "agentops" / "config").exists():
+        p.error(f"{root} is not set up for agent-factory: run `af init {a.repo}`")
+    running = rs.team_running(root)
+    if running and not a.dry_run:
+        print(f"af migrate: the team is running ({', '.join(running)}). Stop it first "
+              "(`af down`, then end the sessions), then migrate.", file=sys.stderr)
+        return 1
+    plan = rs.migrate(root, a.dry_run)
+    if not plan.lines:
+        print(f"nothing to do: {root} is already on the new layout")
+        if plan.kept:
+            print("(still there from the old install, edited, no longer used: " + ", ".join(plan.kept) + ")")
+        return 0
+    print("\n".join(plan.lines))
+    if plan.kept:
+        print("\nkept, because they differ from what agent-factory shipped (you edited them). They are no")
+        print("longer used: delete them, or carry the change over to agentops/ or CLAUDE.md:")
+        print("\n".join(f"  {k}" for k in plan.kept))
+    if a.dry_run:
+        print("\n(dry run: nothing changed)")
+    else:
+        print(f"\nDone. Review with `git -C {root} status`, then commit it as one change, e.g.")
+        print("  git add -A -- .claude .codex .agents agentops scripts CLAUDE.md CLAUDE.agent-factory.md AGENTS.md .gitignore")
+        print('  git commit -m "Move agent-factory\'s code out of the repo"')
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -105,15 +105,15 @@ final class RepoModel: Identifiable {
 
     // MARK: commands
 
-    /// Runs one agentops/bin command with cwd = the main checkout, the captured login environment and
-    /// text on stdin; records it in the Activity panel; reloads afterwards.
+    /// Runs one `af` command (~/.agent-factory/current/bin/af) with cwd = the main checkout, the
+    /// captured login environment and text on stdin; records it in the Activity panel; reloads afterwards.
     @discardableResult
     func run(_ c: HarnessCommand) async -> ProcessResult {
-        let exe = root.appendingPathComponent("agentops/bin/\(c.program)").path
+        let exe = Harness.af(env: env).path
         let entry = ActivityEntry(repo: name, command: c.display, started: Date())
         app?.activity.insert(entry, at: 0)
         let env = self.env, root = self.root
-        let r = await Task.detached { runProcess(exe, c.args, cwd: root, env: env, stdin: c.stdin, timeout: 120) }.value
+        let r = await Task.detached { runProcess(exe, [c.program] + c.args, cwd: root, env: env, stdin: c.stdin, timeout: 120) }.value
         if let i = app?.activity.firstIndex(where: { $0.id == entry.id }) { app?.activity[i].result = r }
         reload()
         if !r.ok { app?.lastError = CommandError(command: c.display, result: r, retry: c, repo: self) }

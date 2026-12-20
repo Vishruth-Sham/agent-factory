@@ -1,5 +1,6 @@
 """Codex sessions: runtime choice, launch, guards on apply_patch and the Codex gates, the banner,
-the per-turn conversation log, messages between sessions, transcripts and the install."""
+the per-turn conversation log, messages between sessions and transcripts. Codex launches are
+parked in this version (see Parked); the hooks and guards keep their Codex behaviour for the Codex pass."""
 import contextlib
 import io
 import json
@@ -14,11 +15,8 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from unittest import mock
 
-from support import FACTORY, ROOT
+from support import BIN, FACTORY, HARNESS, HOOKS, LIB, ROOT
 
-BIN = ROOT / "agentops" / "bin"
-HOOKS = ROOT / ".claude" / "hooks"
-LIB = ROOT / "agentops" / "lib"
 sys.path.insert(0, str(LIB))
 import agentops_common as common  # noqa: E402
 
@@ -144,19 +142,19 @@ class ShellGuardOnCodex(Project):
 
     def test_gates_spelled_for_the_rules_file_run_into_codexs_own_prompt(self):
         # Codex hooks cannot ask: allowed here, and .codex/rules makes Codex ask the human.
-        for command in ("agentops/bin/land AF-1", "./agentops/bin/land AF-1",
-                        'agentops/bin/ticket close AF-1 --sha abc --verify "scripts/verify -- pytest"'):
+        for command in ("af land AF-1", "af land AF-1",
+                        'af ticket close AF-1 --sha abc --verify "af verify -- pytest"'):
             self.assertEqual(self.decision(command), "allow", command)
             self.assertEqual(self.decision(command, runtime="claude"), "ask", command)
 
     def test_any_other_spelling_of_a_gate_is_refused_on_codex(self):
-        for command in ("agentops/bin/ticket move AF-1 done --sha abc", "git status && agentops/bin/land AF-1",
-                        "python3 agentops/bin/land AF-1", "timeout 60 agentops/bin/land AF-1",
-                        "agentops/bin/land AF-1 > out.txt", "X=1 agentops/bin/land AF-1",
-                        "agentops/bin/land $KEY", "/abs/path/agentops/bin/land AF-1"):
+        for command in ("af ticket move AF-1 done --sha abc", "git status && af land AF-1",
+                        "python3 af land AF-1", "timeout 60 af land AF-1",
+                        "af land AF-1 > out.txt", "X=1 af land AF-1",
+                        "af land $KEY", "/abs/path/af land AF-1"):
             self.assertEqual(self.decision(command), "deny", command)
         out = self.hook("guard_bash.py", payload={"tool_name": "Bash", "cwd": str(self.main),
-                                                  "tool_input": {"command": "agentops/bin/ticket move AF-1 done"}})
+                                                  "tool_input": {"command": "af ticket move AF-1 done"}})
         self.assertIn("ticket close", out["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_a_crashed_guard_refuses_on_codex(self):
@@ -182,7 +180,7 @@ class CodexSession(Project):
     def test_banner_says_codex_and_how_to_message(self):
         banner = self.event("SessionStart", source="startup")
         self.assertIn("on Codex", banner)
-        self.assertIn("agentops/bin/msg", banner)
+        self.assertIn("af msg", banner)
         tsv = (self.main / "agentops" / "sessions.tsv").read_text().splitlines()
         header, last = tsv[0].split("\t"), tsv[-1].split("\t")
         self.assertEqual(dict(zip(header, last))["runtime"], "codex")
@@ -198,7 +196,7 @@ class CodexSession(Project):
         self.assertIn("Your lead: none recorded", banner)
         out = self.hook("session_events.py", "SessionStart", who=("eng-4", "engineer"), lead="lead-web",
                         payload={"session_id": "eng-4-sid", "cwd": str(self.main), "source": "startup"})
-        self.assertIn('lead-web (`agentops/bin/msg <name> "…"`)', out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn('lead-web (`af msg <name> "…"`)', out["hookSpecificOutput"]["additionalContext"])
 
     def test_a_turn_is_logged_from_what_the_hooks_saw(self):
         self.event("SessionStart", source="startup")
@@ -226,7 +224,7 @@ class CodexSession(Project):
     def test_an_interrupted_turn_is_logged_and_leaves_the_session_idle(self):
         self.event("UserPromptSubmit", prompt="land it")
         self.event("PermissionRequest", tool_name="Bash", tool_use_id="b1",
-                   tool_input={"command": "agentops/bin/land AF-1", "description": "land merges"})
+                   tool_input={"command": "af land AF-1", "description": "land merges"})
         self.assertEqual(common_state(self.main, "eng-3-sid-0000")["state"], "waiting for you")
         self.event("Interrupt")
         self.assertEqual(common_state(self.main, "eng-3-sid-0000")["state"], "idle")
@@ -296,11 +294,6 @@ class Messages(Project):
 class Launcher(Project):
     def setUp(self):
         super().setUp()
-        (self.main / ".claude" / "agents").mkdir(parents=True)
-        (self.main / ".claude" / "agents" / "engineer.md").write_text(
-            "---\nname: engineer\nmodel: opus\n---\nYou are an **engineer**. Say \"done\" — ✓ 🚀\n")
-        (self.main / "CLAUDE.agent-factory.md").write_text("# Rules\nStage by path.\n")
-        shutil.copy(ROOT / "agentops" / "codex.md", self.main / "agentops" / "codex.md")
         self.agent = load("agent")
         self.patches = [mock.patch.dict(os.environ, {"AGENTOPS_MAIN": str(self.main)})]
         for p in self.patches:
@@ -363,8 +356,8 @@ class Launcher(Project):
         parsed = tomllib.loads(value)["developer_instructions"]
         self.assertEqual(parsed, self.agent.codex_instructions("engineer"))
         self.assertIn("agent-factory on Codex", parsed)
-        self.assertIn("Stage by path.", parsed)
-        self.assertIn('You are an **engineer**. Say "done" — ✓ 🚀', parsed)
+        self.assertIn("**Stage by path**", parsed)  # the harness's rules.md
+        self.assertIn("You are an engineer (`eng-<area>`)", parsed)  # the harness's agents/engineer.md
         self.assertNotIn("model: opus", parsed)
 
     def test_runtime_choice(self):
@@ -373,10 +366,14 @@ class Launcher(Project):
         self.assertEqual(self.agent.runtime_for(None, {"runtime": "claude"}, {"runtime": "codex"}), "codex")
         self.assertEqual(self.agent.runtime_for(None, {"runtime": "codex"}, {"runtime": ""}), "codex")
 
-    def test_claude_launch_is_unchanged(self):
+    def test_claude_launch_gets_the_harness_as_plugin_settings_and_rules(self):
         cmd = self.agent.launch_command("eng-3", "engineer", self.main, "", "opus", "high", None, None, "")
         self.assertIn("AGENT_RUNTIME=claude", cmd)
-        self.assertIn("--agent engineer --model opus --effort high", cmd)
+        self.assertIn(f"AF_HOME={HARNESS}", cmd)
+        self.assertIn(f"PATH={HARNESS}/bin:", cmd)
+        self.assertIn(f"--plugin-dir {HARNESS} --settings {HARNESS}/settings.json "
+                      f"--append-system-prompt-file {HARNESS}/rules.md", cmd)
+        self.assertIn("--agent agent-factory:engineer --model opus --effort high", cmd)
 
 
 # --------------------------------------------------------------------------- tickets, dashboard, transcripts
@@ -421,70 +418,16 @@ class Transcripts(Project):
                          "rollout-2026-12-16T10-00-00-01a2-ours.jsonl").exists())
 
 
-# --------------------------------------------------------------------------- install
+# --------------------------------------------------------------------------- parked
 
-class Installed(unittest.TestCase):
-    def test_codex_hooks_run_the_same_scripts_through_the_main_checkout(self):
-        hooks = json.loads((ROOT / ".codex" / "hooks.json").read_text())["hooks"]
-        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest",
-                                      "PostToolUse", "Stop", "Interrupt", "SessionEnd"})
-        for event, groups in hooks.items():
-            for group in groups:
-                for h in group["hooks"]:
-                    self.assertTrue(h["command"].startswith("AGENT_RUNTIME=codex "), h["command"])
-                    script = h["command"].split("/.claude/hooks/run\" ")[1].split()[0]
-                    self.assertTrue((HOOKS / script).exists(), script)
-        matchers = {g.get("matcher") for g in hooks["PreToolUse"]}
-        self.assertIn("^Bash$", matchers)
-        self.assertIn("^(apply_patch|Edit|Write)$", matchers)
+class Parked(Project):
+    """Codex needs .codex/ and AGENTS.md in the repo, which this version doesn't write: the launcher
+    refuses a Codex session instead of starting one without its guards."""
 
-    def test_skills_rules_and_agents_md(self):
-        skills = ROOT / ".agents" / "skills"
-        self.assertTrue(skills.is_symlink())
-        self.assertTrue((skills / "team" / "SKILL.md").exists())
-        self.assertIn("agent-factory", (ROOT / "AGENTS.md").read_text())
-        self.assertTrue((ROOT / ".codex" / "rules" / "agent-factory.rules").exists())
-
-    @unittest.skipUnless(shutil.which("codex"), "codex not installed")
-    def test_the_rules_file_asks_exactly_for_the_gates(self):
-        rules = str(ROOT / ".codex" / "rules" / "agent-factory.rules")
-        for command, want in (("agentops/bin/land AF-1", "prompt"), ("./agentops/bin/land AF-1 --dry-run", "prompt"),
-                              ("agentops/bin/ticket close AF-1 --sha x", "prompt"),
-                              ("agentops/bin/ticket move AF-1 in-review", None),
-                              ("agentops/bin/ticket show AF-1", None)):
-            r = subprocess.run(["codex", "execpolicy", "check", "--rules", rules, "--", *command.split()],
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(json.loads(r.stdout).get("decision"), want, command)
-
-    def test_merge_keeps_your_codex_hooks_agents_md_and_skills_and_upgrade_does_not_duplicate(self):
-        repo = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        (repo / ".codex").mkdir()
-        mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "my-hook"}]}
-        (repo / ".codex" / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [mine]}}))
-        (repo / "AGENTS.md").write_text("# My project\n\nUse tabs.\n")
-        (repo / ".agents" / "skills" / "mine").mkdir(parents=True)
-        install = [sys.executable, str(FACTORY / "install.py"), str(repo)]
-        subprocess.run(install, check=True, capture_output=True)
-        stale = json.loads((repo / ".codex" / "hooks.json").read_text())
-        stale["hooks"]["Stop"][0]["hooks"][0]["command"] += " --old"  # what an older version wrote
-        (repo / ".codex" / "hooks.json").write_text(json.dumps(stale))
-        subprocess.run(install + ["--upgrade"], check=True, capture_output=True)
-        subprocess.run(install + ["--upgrade"], check=True, capture_output=True)
-        hooks = json.loads((repo / ".codex" / "hooks.json").read_text())["hooks"]
-        self.assertIn(mine, hooks["PreToolUse"])
-        self.assertEqual(len(hooks["PreToolUse"]), 4)
-        self.assertEqual(len(hooks["Stop"]), 1)
-        self.assertNotIn("--old", json.dumps(hooks))
-        agents = (repo / "AGENTS.md").read_text()
-        self.assertTrue(agents.startswith("# My project\n\nUse tabs.\n"))
-        self.assertEqual(agents.count("## agent-factory"), 1)
-        self.assertTrue((repo / ".agents" / "skills" / "mine").is_dir())
-        self.assertTrue((repo / ".agents" / "skills" / "team").is_symlink())
-        self.assertTrue((repo / ".agents" / "skills" / "team" / "SKILL.md").exists())
-
+    def test_start_and_resume_on_codex_are_refused(self):
+        r = self.run_bin("agent", "start", "eng-3", "--runtime", "codex", ok=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("parked", r.stderr)
 
 if __name__ == "__main__":
     unittest.main()
