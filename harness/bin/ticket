@@ -123,8 +123,8 @@ def cmd_new(a) -> None:
 
 
 def send_how() -> str:
-    """SendMessage from a Claude session; agentops/bin/msg from a Codex one."""
-    return "agentops/bin/msg" if c.identity()["runtime"] == "codex" else "SendMessage (or agentops/bin/msg)"
+    """SendMessage from a Claude session; af msg from a Codex one."""
+    return "af msg" if c.identity()["runtime"] == "codex" else "SendMessage (or af msg)"
 
 
 def lead_for_new(explicit: str | None) -> str:
@@ -168,7 +168,7 @@ def check_done(t: dict, sha: str | None, verify: str | None) -> list[str]:
         problems.append("--verify \"<command>\" is required (or set verify: on the ticket)")
     elif not problems:
         print(f"running verify: {verify}")
-        proc = subprocess.run(verify, shell=True, cwd=c.main_root())
+        proc = subprocess.run(verify, shell=True, cwd=c.main_root(), env=c.env_with_af())
         if proc.returncode != 0:
             problems.append(f"verify command failed (exit {proc.returncode})")
     return problems

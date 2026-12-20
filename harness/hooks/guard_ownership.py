@@ -5,7 +5,7 @@ edit which path. A Codex patch is refused when any file it touches is.
 Order of checks:
 1. .env files: denied to everyone.
 2. Protected paths (the `protected` globs in agentops/config): denied.
-3. agentops/tickets/: denied; only agentops/bin/ticket writes tickets.
+3. agentops/tickets/: denied; only af ticket writes tickets.
 4. Everything else: allowed. Who works where is a convention (CLAUDE.md, .claude/ownership.tsv),
    not a prompt.
 """
@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agentops" / "lib"))  # main checkout (see run)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))  # this agent-factory version
 import agentops_common as c  # noqa: E402
 
 
@@ -52,11 +52,13 @@ def check(raw: str, data: dict) -> None:
     if c.is_protected(rel):
         decide("deny", f"{rel} is a protected path (agentops/config): never modified (CLAUDE.md rule 2).", data)
     if rel.startswith("agentops/tickets/"):
-        decide("deny", "Tickets change only through agentops/bin/ticket, which records history.", data)
+        decide("deny", "Tickets change only through af ticket, which records history.", data)
 
 
 def main() -> None:
     data = json.load(sys.stdin)
+    if data.get("cwd") and os.path.isdir(data["cwd"]):
+        os.chdir(data["cwd"])  # the repo is found from the session's folder
     for raw in c.edited_paths(data.get("tool_name", ""), data.get("tool_input") or {}):
         check(raw, data)
 

@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Set a git repo up for agent-factory: settings files, empty record folders, .gitignore lines.
+
+  af init [<repo>] [--prefix KEY] [--protected "glob glob"] [--tmux-session NAME] [--dry-run]
+
+Writes no code (that stays in ~/.agent-factory) and never overwrites a file. A repo with an old
+in-repo install needs `af migrate` instead.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import repo_setup as rs  # noqa: E402
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="af init", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("repo", nargs="?", default=".", help="the git repository (default: this folder)")
+    p.add_argument("--prefix", help="ticket key prefix, e.g. WEB (default AF)")
+    p.add_argument("--protected", help='space-separated path globs no session may edit, e.g. "vendor/*"')
+    p.add_argument("--tmux-session", help="the tmux session this repo's team runs in (default agents-<folder>)")
+    p.add_argument("--dry-run", action="store_true", help="list what would change; change nothing")
+    a = p.parse_args()
+    if a.prefix and not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,9}", a.prefix):
+        p.error("--prefix: letters and digits, starting with a letter, at most 10")
+    if a.tmux_session and not re.fullmatch(r"[A-Za-z0-9_-]+", a.tmux_session):
+        p.error("--tmux-session: letters, digits, - and _ only")
+    root = rs.main_checkout(Path(a.repo).expanduser().resolve())
+    if root is None:
+        p.error(f"{a.repo} is not a git repository (run `git init` there first)")
+    if (root / "agentops" / "bin" / "agent").exists():
+        p.error(f"{root} has an old in-repo install: run `af migrate {a.repo}` instead")
+    plan = rs.init(root, a.prefix, a.protected, a.tmux_session, a.dry_run)
+    print("\n".join(plan.lines) if plan.lines else f"nothing to do: {root} is already set up")
+    if not a.dry_run and plan.lines:
+        print(f"\n{root} is set up for agent-factory. Next: describe the project in CLAUDE.md (what you")
+        print("build, where the spec is, the invariants a reviewer checks), review agentops/config, commit")
+        print("agentops/ and .gitignore, then run  af up --open  in the repo.")
+    missing = [t for t in ("git", "tmux", "claude", "gh") if shutil.which(t) is None]
+    if missing:
+        print(f"\nnote: not on PATH here: {', '.join(missing)} (see the README's requirements)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

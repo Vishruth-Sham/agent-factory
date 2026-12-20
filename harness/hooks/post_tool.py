@@ -13,8 +13,7 @@ import re
 import sys
 from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parents[2]  # the main checkout: hooks run from there (see run)
-sys.path.insert(0, str(PROJECT / "agentops" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))  # this agent-factory version
 import agentops_common as c  # noqa: E402
 
 
@@ -65,6 +64,8 @@ def log_message(data: dict) -> None:
 def main() -> None:
     which = sys.argv[1] if len(sys.argv) > 1 else ""
     data = json.load(sys.stdin)
+    if data.get("cwd") and os.path.isdir(data["cwd"]):
+        os.chdir(data["cwd"])  # the repo is found from the session's folder
     if which == "check_handoff":
         check_handoff(data)
     elif which == "log_message":

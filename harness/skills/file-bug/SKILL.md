@@ -1,11 +1,11 @@
 ---
 name: file-bug
-description: File a bug ticket for a problem outside your own area, with repro and evidence, instead of fixing it yourself. Anyone. For a finding that isn't a bug, use agentops/bin/note add.
+description: File a bug ticket for a problem outside your own area, with repro and evidence, instead of fixing it yourself. Anyone. For a finding that isn't a bug, use af note add.
 ---
 # File a bug
 
 ```bash
-agentops/bin/ticket new --type bug --title "<symptom, not guess>" --component <area> \
+af ticket new --type bug --title "<symptom, not guess>" --component <area> \
   --priority <blocker|high|medium|low> --links "relates AF-<your ticket>" \
   --body-file <your scratchpad>/bug.md
 ```

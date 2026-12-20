@@ -49,7 +49,7 @@ lead-api ── eng-auth, eng-billing
 
 Say "resume", "shut down", "start the cto" or "status" to Claude (skill `team`), or run:
 
-| Command (`agentops/bin/…`) | Effect |
+| Command (`af …`) | Effect |
 |---|---|
 | `agent start <name> --ticket AF-N [--lead L] [--runtime codex]` | New session in its own tmux window (`lead-web` starts another lead); `--runtime` overrides the role's runtime |
 | `agent resume <name>` | Same conversation. Model and effort come from `roles.tsv`; engineers keep the ones they were started with |

@@ -2,20 +2,20 @@
 # project. Claude sessions get the same gates from .claude/hooks/guard_bash.py ("ask"); a Codex hook
 # cannot ask, so Codex's own approval prompt does it here, and guard_bash.py refuses every other
 # spelling of these commands (chains, wrappers, `ticket move <key> done`) so this rule always sees them.
-# Check with: codex execpolicy check --rules .codex/rules/agent-factory.rules -- agentops/bin/land AF-1
+# Check with: codex execpolicy check --rules .codex/rules/agent-factory.rules -- af land AF-1
 
 prefix_rule(
-    pattern = [["agentops/bin/land", "./agentops/bin/land"]],
+    pattern = [["af land", "af land"]],
     decision = "prompt",
     justification = "land merges this ticket into main and closes it: the human approves it",
-    match = ["agentops/bin/land AF-1", "./agentops/bin/land AF-1 --dry-run"],
-    not_match = ["agentops/bin/ticket show AF-1"],
+    match = ["af land AF-1", "af land AF-1 --dry-run"],
+    not_match = ["af ticket show AF-1"],
 )
 
 prefix_rule(
-    pattern = [["agentops/bin/ticket", "./agentops/bin/ticket"], "close"],
+    pattern = [["af ticket", "af ticket"], "close"],
     decision = "prompt",
     justification = "this closes a ticket (moves it to done): the human approves it",
-    match = ["agentops/bin/ticket close AF-1 --sha abc"],
-    not_match = ["agentops/bin/ticket move AF-1 in-review"],
+    match = ["af ticket close AF-1 --sha abc"],
+    not_match = ["af ticket move AF-1 in-review"],
 )

@@ -24,4 +24,4 @@ Read-only research, done by a subagent so the web pages and search noise stay ou
 3. **Relay.** Pass the subagent's report to the human in that shape. Don't re-research; if a gap
    matters, send the same subagent a follow-up with `SendMessage`.
 4. If the finding decides how something is built or run here, offer to record it
-   (skill `record-decision`); don't record it unasked.
+   (skill `agent-factory:record-decision`); don't record it unasked.

@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import agentops_common as c  # noqa: E402
 
-HARNESS = (".claude/", ".codex/", ".agents/", "agentops/", "CLAUDE.md", "AGENTS.md")
+HARNESS = (".claude/", ".codex/", ".agents/", "agentops/", "CLAUDE.md", "AGENTS.md")  # the team's own files
 MAIN = c.config()["main_branch"]
 REMOTE = c.config()["remote"]
 COUNTS = re.compile(r"executed=(\d+) passed=(\d+) failed=(\d+) skipped=(\d+)")
@@ -31,7 +31,7 @@ class Stop(Exception):
 
 
 def shell(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    done = subprocess.run(cmd, cwd=c.main_root(), capture_output=True, text=True)
+    done = subprocess.run(cmd, cwd=c.main_root(), capture_output=True, text=True, env=c.env_with_af())
     if check and done.returncode != 0:
         tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-8:])
         raise Stop(f"`{shlex.join(cmd)}` failed:\n{tail}")
@@ -46,16 +46,20 @@ def read_handoff(text: str) -> dict:
     line = {k: re.search(rf"^{k}:\s*(.+)$", text, re.M).group(1) for k in ("COMMIT", "VERIFY", "RESULT")}
     words = shlex.split(line["VERIFY"].strip("`"))
     counts = COUNTS.search(line["RESULT"])
-    # Decision: only `scripts/verify … -- <command>` is accepted. Any other prefix in a handoff would be
+    # Decision: only `af verify … -- <command>` is accepted. Any other prefix in a handoff would be
     # a command run on the say-so of the session being reviewed.
-    if not words or not words[0].endswith("scripts/verify") or "--" not in words or not counts:
-        raise Stop("handoff VERIFY must be `scripts/verify … -- <command>` and RESULT its VERIFY RESULT line")
+    if words[:2] == ["af", "verify"]:
+        words = words[1:]
+    elif words[:1] and words[0].endswith("scripts/verify"):  # handed off before the code moved out
+        words = ["verify", *words[1:]]
+    if words[:1] != ["verify"] or "--" not in words or not counts:
+        raise Stop("handoff VERIFY must be `af verify … -- <command>` and RESULT its VERIFY RESULT line")
     return {"commit": line["COMMIT"].split()[0], "test": words[words.index("--") + 1:],
             "counts": counts.groups()}
 
 
 def verify_command(key: str, commit: str, handoff: dict) -> list[str]:
-    return ["scripts/verify", "--name", key, "--at", commit, "--", *handoff["test"]]
+    return ["af", "verify", "--name", key, "--at", commit, "--", *handoff["test"]]
 
 
 def check_tests(sh, key: str, handoff: dict) -> str:
@@ -116,13 +120,12 @@ def publish(sh, key: str, commit: str, title: str, body: str) -> None:
 def close(sh, key: str, handoff: dict) -> str:
     sh(["git", "merge", "--ff-only", f"{REMOTE}/{MAIN}"])
     sha = sh(["git", "rev-parse", "HEAD"]).stdout.strip()
-    done = sh(["agentops/bin/ticket", "move", key, "done", "--sha", sha,
+    done = sh(["af", "ticket", "move", key, "done", "--sha", sha,
                "--verify", shlex.join(verify_command(key, sha, handoff))], check=False)
     if done.returncode != 0:
         raise Stop(f"MERGED, but {key} did not close at {sha[:10]}: fix forward or revert now.\n"
                    + (done.stdout + done.stderr).strip()[-600:])
-    for record in (["agentops/bin/who"], ["agentops/bin/ticket", "board", "--write"],
-                   ["agentops/bin/transcripts", "backup"]):
+    for record in (["af", "who"], ["af", "ticket", "board", "--write"], ["af", "transcripts", "backup"]):
         sh(record, check=False)
     return sha
 

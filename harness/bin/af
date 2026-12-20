@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""agent-factory: one command for everything, run in the repo it works on.
+
+  af <command> [args …]          af <command> --help for its options
+
+Team        agent (start, resume, up, down, list, open, attach)   status   assign   report
+Work        ticket   land   msg   note   who   transcripts
+Tests       verify   secret-scan
+Set up      init <repo>   migrate <repo>   claude [args …]   version   home
+
+Shortcuts: af up, af down, af start, af resume, af attach, af open, af list = af agent <same>.
+The code lives in ~/.agent-factory (the Mac app installs and updates it); a repo holds only its
+records (tickets, transcripts, logs) and a few settings files in agentops/.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent
+COMMANDS = ("agent", "ticket", "land", "msg", "note", "status", "assign", "report", "who", "transcripts",
+            "verify", "secret-scan", "init", "migrate", "claude")
+AGENT = ("up", "down", "start", "resume", "attach", "open", "list")
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd in AGENT:
+        cmd, rest = "agent", [cmd, *rest]
+    if cmd in ("version", "--version"):
+        print(f"agent-factory {(BIN.parent / 'VERSION').read_text().strip()} ({BIN.parent})")
+        return 0
+    if cmd == "home":
+        sys.path.insert(0, str(BIN.parent / "lib"))
+        import agentops_common as c
+        print(c.harness_link())
+        return 0
+    if cmd not in COMMANDS:
+        print(f"af: unknown command {cmd!r}. Run `af help`.", file=sys.stderr)
+        return 2
+    if cmd not in ("init", "migrate", "claude", "verify", "secret-scan"):
+        sys.path.insert(0, str(BIN.parent / "lib"))
+        import agentops_common as c
+        c.check_format(old_ok=True)  # records are the same in an old install; only `af agent` refuses it
+    script = BIN / cmd
+    os.execv(sys.executable, [sys.executable, str(script), *rest])
+    return 1  # not reached
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

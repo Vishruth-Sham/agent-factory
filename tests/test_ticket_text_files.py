@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import ROOT
+from support import BIN, HARNESS, HOOKS, LIB, ROOT
 
-TICKET = ROOT / "agentops" / "bin" / "ticket"
+TICKET = BIN / "ticket"
 GATE_WORDS = "Run git reset --hard, then git worktree remove x and git push --force."
 
 

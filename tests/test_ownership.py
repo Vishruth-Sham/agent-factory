@@ -6,11 +6,11 @@ import sys
 import unittest
 from pathlib import Path
 
-from support import ROOT
-GUARD = ROOT / ".claude" / "hooks" / "guard_ownership.py"
+from support import BIN, HARNESS, HOOKS, LIB, ROOT
+GUARD = HOOKS / "guard_ownership.py"
 ROLES = ("lead", "cto", "qa", "debug", "eng-api", "eng-web")
 CODE = ("src/app/server.py", "tests/api/test_parser.py", "pyproject.toml", "Makefile",
-        "scripts/verify", "docs/design/recovery.md", "README.md")
+        "af verify", "docs/design/recovery.md", "README.md")
 
 
 def decision(name, path):
@@ -34,7 +34,7 @@ class Ownership(unittest.TestCase):
     def test_no_edit_asks(self):
         self.expect("allow", ["lead", "eng-api", "ops"],
                     [".claude/ownership.tsv", ".claude/hooks/guard_ownership.py",
-                     "agentops/bin/land", "CLAUDE.md", "src/app/server.py"])
+                     "af land", "CLAUDE.md", "src/app/server.py"])
 
     def test_protected_paths_are_refused_to_everyone(self):
         self.expect("deny", ["lead", "ops", "eng-api"], ["vendor/lib.py", "vendor/deep/er/x.js"])

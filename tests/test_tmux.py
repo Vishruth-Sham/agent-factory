@@ -11,9 +11,8 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from unittest import mock
 
-from support import ROOT
+from support import BIN, HARNESS, HOOKS, LIB, ROOT
 
-BIN = ROOT / "agentops" / "bin"
 
 
 def load(name, tag):
@@ -52,7 +51,7 @@ class Formats(unittest.TestCase):
         self.assertEqual(self.listed(msg, lambda: msg.live_pane("eng-3"), "%2|1|eng-3\n"), "")
 
     def test_fields_split_back(self):
-        sys.path.insert(0, str(ROOT / "agentops" / "lib"))
+        sys.path.insert(0, str(LIB))
         import agentops_common as c
         self.assertEqual(c.tmux_format("pane_id", "@name"), "#{pane_id}|#{@name}")
         self.assertEqual(c.tmux_fields("%1|0", 3), ["%1", "0", ""])

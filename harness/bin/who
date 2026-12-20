@@ -22,7 +22,7 @@ def main() -> None:
     reg = c.read_registry()
     cms = commits()
     tickets = c.all_tickets()
-    lines = ["# Who did what", f"_Generated {c.now()} by agentops/bin/who. Do not edit by hand._", ""]
+    lines = ["# Who did what", f"_Generated {c.now()} by af who. Do not edit by hand._", ""]
 
     lines.append("## By ticket")
     by_ticket = defaultdict(list)

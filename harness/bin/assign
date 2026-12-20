@@ -5,7 +5,7 @@
   assign status --brief    only what needs a decision now (used by the assigner's per-turn hook)
 
 Read-only. The assigner proposes a match to the ticket's lead, and only after the lead's OK runs
-`agentops/bin/ticket assign <key> <engineer> --lead <lead>` and tells the engineer.
+`af ticket assign <key> <engineer> --lead <lead>` and tells the engineer.
 
 An engineer is **free** when its session is running and idle (not ended or crashed) and none of its
 tickets is in progress, blocked or in review.

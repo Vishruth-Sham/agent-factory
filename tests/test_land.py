@@ -1,20 +1,22 @@
 """land's order of steps and its stops. A fake shell stands in for git, gh and verify."""
+import os
 import subprocess
 import unittest
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from unittest import mock
 
-from support import ROOT
+from support import BIN, HARNESS, HOOKS, LIB, ROOT
 
-loader = SourceFileLoader("bin_land", str(ROOT / "agentops" / "bin" / "land"))
+loader = SourceFileLoader("bin_land", str(BIN / "land"))
 land = module_from_spec(spec_from_loader(loader.name, loader))
 loader.exec_module(land)
 
 SHA = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
                      text=True, check=True).stdout.strip()
 RESULT = "VERIFY RESULT: executed=3 passed=3 failed=0 skipped=0 exit=0"
-HANDOFF = (f"TICKET: AF-1\nCOMMIT: {SHA}\nVERIFY: scripts/verify --name x -- python -m pytest -v\n"
+HANDOFF = (f"TICKET: AF-1\nCOMMIT: {SHA}\nVERIFY: af verify --name x -- python -m pytest -v\n"
            f"RESULT: {RESULT}\n")
 TICKET = {"key": "AF-1", "assignee": "eng-x", "status": "in-review", "title": "Do it"}
 
@@ -30,7 +32,7 @@ class FakeShell:
         self.calls.append(" ".join(cmd))
         text, code = self.calls[-1], 0
         out = ""
-        if text.startswith("scripts/verify"):
+        if text.startswith("af verify"):
             out = self.result
         elif text.startswith("git diff"):
             out = self.files
@@ -42,7 +44,7 @@ class FakeShell:
             out = "https://example.invalid/pr/1"
         elif text.startswith("gh pr merge"):
             self.merged, code = self.merge_works, self.merge_exit
-        elif text.startswith("agentops/bin/ticket move"):
+        elif text.startswith("af ticket move"):
             code = self.ticket_exit
         return subprocess.CompletedProcess(cmd, code, out, "")
 
@@ -56,16 +58,22 @@ def run(sh, dry_run=False, owns=lambda who, f: True, ticket=TICKET, handoff=HAND
 
 
 class Land(unittest.TestCase):
+    def setUp(self):
+        # The code is outside the repo: it finds the repo (and the handed-off commit) from AGENTOPS_MAIN.
+        patcher = mock.patch.dict(os.environ, {"AGENTOPS_MAIN": str(ROOT)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_dry_run_pushes_nothing(self):
         sh = FakeShell()
         self.assertIn("Nothing pushed", run(sh, dry_run=True))
-        self.assertFalse(sh.ran("git push") or sh.ran("gh ") or sh.ran("agentops/bin/ticket"))
+        self.assertFalse(sh.ran("git push") or sh.ran("gh ") or sh.ran("af ticket"))
 
     def test_real_run_goes_main_branch_pr_merge_close(self):
         sh = FakeShell()
         self.assertIn("Merged AF-1: Do it", run(sh))
-        steps = ["scripts/verify", "git diff", "git push origin main", f"git push origin {SHA}:refs/heads/pr/AF-1",
-                 "gh pr create", "gh pr merge", "git merge --ff-only", "agentops/bin/ticket move AF-1 done"]
+        steps = ["af verify", "git diff", "git push origin main", f"git push origin {SHA}:refs/heads/pr/AF-1",
+                 "gh pr create", "gh pr merge", "git merge --ff-only", "af ticket move AF-1 done"]
         where = [next(i for i, call in enumerate(sh.calls) if call.startswith(s)) for s in steps]
         self.assertEqual(where, sorted(where))
 
@@ -102,13 +110,13 @@ class Land(unittest.TestCase):
     def test_the_handoff_reruns_through_verify_at_the_commit_and_on_main(self):
         sh = FakeShell()
         run(sh)
-        runs = [call for call in sh.calls if "scripts/verify" in call]
+        runs = [call for call in sh.calls if "af verify" in call]
         self.assertEqual(len(runs), 2)  # at the commit, and on main when the ticket closes
         self.assertIn(f"--at {SHA}", runs[0])
 
     def test_any_other_prefix_is_refused(self):
-        for prefix in ("./wrapper scripts/verify", "sh -c scripts/verify", "env X=1 scripts/verify"):
-            other = HANDOFF.replace("VERIFY: scripts/verify", f"VERIFY: {prefix}")
+        for prefix in ("./wrapper af verify", "sh -c af verify", "env X=1 af verify"):
+            other = HANDOFF.replace("VERIFY: af verify", f"VERIFY: {prefix}")
             sh = FakeShell()
             with self.assertRaises(land.Stop):
                 run(sh, handoff=other)
@@ -122,7 +130,7 @@ class Land(unittest.TestCase):
         sh = FakeShell(merge_works=False, merge_exit=1)
         with self.assertRaisesRegex(land.Stop, "PR not merged"):
             run(sh)
-        self.assertFalse(sh.ran("agentops/bin/ticket"))
+        self.assertFalse(sh.ran("af ticket"))
 
     def test_lost_merge_reply_is_checked_not_trusted(self):
         self.assertIn("Merged", run(FakeShell(merge_exit=1)))

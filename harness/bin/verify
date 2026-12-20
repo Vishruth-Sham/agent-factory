@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run a test suite so that its counts are always visible and saved.
 
-  scripts/verify [--name unit] [--at <sha>] -- <test command…>
-  e.g. scripts/verify --name unit -- python -m pytest tests/unit
+  af verify [--name unit] [--at <sha>] -- <test command…>
+  e.g. af verify --name unit -- python -m pytest tests/unit
 
 - Full output goes to the terminal *and* to test-output/<timestamp>-<name>.txt (never truncated).
 - Prints one standard line:  VERIFY RESULT: executed=N passed=P failed=F skipped=S exit=E
@@ -23,7 +23,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
 SECRET_NAME = re.compile(r"TOKEN|PASSWORD|SECRET|API_KEY|PRIVATE_KEY|CREDENTIAL")
 
 
@@ -39,8 +38,8 @@ def redact(line: str) -> str:
 
 def main_root() -> Path:
     out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                         cwd=ROOT, capture_output=True, text=True)
-    return Path(out.stdout.strip()).parent if out.returncode == 0 else ROOT
+                         capture_output=True, text=True)  # the repo this runs in
+    return Path(out.stdout.strip()).parent if out.returncode == 0 else Path.cwd()
 
 
 def parse_counts(text: str) -> dict:

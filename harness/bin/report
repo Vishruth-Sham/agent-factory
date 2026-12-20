@@ -35,7 +35,7 @@ def main() -> None:
     a = p.parse_args()
     day = a.date
     tickets = [t for t in c.all_tickets() if t.get("type") != "epic"]
-    out = [f"# Stand-up — {day}", f"_Generated {c.now()} by agentops/bin/report._", ""]
+    out = [f"# Stand-up — {day}", f"_Generated {c.now()} by af report._", ""]
 
     out.append("## Tickets")
     for status in ["done", "in-review", "in-progress", "blocked", "todo", "backlog", "wontfix"]:

@@ -211,7 +211,7 @@ def cmd_collect(a) -> int:
         lines.append(f"{rel}\t{f['sessionId']}\t{r.get('name','')}\t{r.get('role','')}\t{sha256(f['path'])}")
     (dest / "MANIFEST.tsv").write_text("\n".join(lines) + "\n")
     print(f"collect: {len(found)} transcripts in {dest}, MANIFEST.tsv written")
-    scan = root / "scripts" / "secret-scan"
+    scan = c.bin_path("secret-scan")
     if scan.exists():
         rc = subprocess.run([str(scan), str(dest)]).returncode
         print("secret scan:", "clean" if rc == 0 else "FOUND SECRETS — redact them before sharing")

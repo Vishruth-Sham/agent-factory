@@ -11,10 +11,8 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from unittest import mock
 
-from support import ROOT
+from support import BIN, HARNESS, HOOKS, LIB, ROOT
 
-BIN = ROOT / "agentops" / "bin"
-HOOKS = ROOT / ".claude" / "hooks"
 
 
 def load(name):
@@ -32,6 +30,7 @@ class Project(unittest.TestCase):
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.main)], check=True)
         (self.main / "agentops").mkdir()
         shutil.copy(ROOT / "agentops" / "roles.tsv", self.main / "agentops" / "roles.tsv")
+        shutil.copy(ROOT / "agentops" / "config", self.main / "agentops" / "config")
         self.base = {k: v for k, v in os.environ.items() if not k.startswith("AGENT") and k != "TMUX_PANE"}
         self.base["AGENTOPS_MAIN"] = str(self.main)
         self.addCleanup(shutil.rmtree, self.main, ignore_errors=True)
@@ -47,7 +46,7 @@ class Project(unittest.TestCase):
         return r
 
     def start(self, name, role, lead="", sid=None, ticket=""):
-        """What SessionStart records for a session launched by agentops/bin/agent."""
+        """What SessionStart records for a session launched by af agent."""
         payload = {"session_id": sid or f"{name}-0000-0000", "source": "startup", "cwd": str(self.main),
                    "transcript_path": ""}
         env = self.env(name, role, lead, ticket)

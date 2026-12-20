@@ -5,11 +5,11 @@ deny  reading or printing .env; `git add -A|.|--all|-u`; `git commit -a`; a test
       tail/head; force push; a shell write to a protected path (agentops/config); a commit without
       Ticket:/Agent:/Session: trailers (registered sessions); a commit whose staged changes
       contain a secret value.
-ask   closing a ticket: a real `agentops/bin/land` run, `ticket move <key> done` or `ticket close <key>`.
+ask   closing a ticket: a real `af land` run, `ticket move <key> done` or `ticket close <key>`.
 
 Codex sessions (AGENT_RUNTIME=codex) get the same denies. Codex hooks cannot ask, so the two gates
 work the Codex way: .codex/rules/agent-factory.rules makes Codex itself ask the human before
-`agentops/bin/land` and `agentops/bin/ticket close`, and this guard refuses any other spelling of
+`af land` and `af ticket close`, and this guard refuses any other spelling of
 them (a wrapper, a chain, `ticket move … done`) so the rule always sees the command.
 """
 import json
@@ -20,8 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parents[2]  # the main checkout: hooks run from there (see run)
-sys.path.insert(0, str(PROJECT / "agentops" / "lib"))
+HARNESS = Path(__file__).resolve().parents[1]  # this agent-factory version (outside the repo)
+sys.path.insert(0, str(HARNESS / "lib"))
 c = sl = None  # imported in load_helpers(): an import error must reach the fail-closed handler
 DATA: dict = {}  # this call's hook input
 
@@ -33,7 +33,7 @@ def load_helpers() -> None:
     c, sl = agentops_common, shell_lines
 
 
-TEST_RUNNERS = r"(pytest|py\.test|unittest|scripts/verify|npm (run )?test|pnpm test|yarn test|bun test|vitest|jest|go test|cargo test|make test|node --test)"
+TEST_RUNNERS = r"(pytest|py\.test|unittest|af verify|npm (run )?test|pnpm test|yarn test|bun test|vitest|jest|go test|cargo test|make test|node --test)"
 
 
 def codex() -> bool:
@@ -119,14 +119,18 @@ def git_commands(cmd: str, cwd: str):
 
 
 def names_land(words: list[str]) -> bool:
-    """A path to land, or the bare name where a program or an interpreter's script goes."""
+    """`af land`, a path to land, or the bare name where a program or an interpreter's script goes."""
     interpreted = bool(words) and Path(words[0]).name.startswith("python")
-    return any(w.endswith("/land") for w in words) or words[:1] == ["land"] or (interpreted and "land" in words)
+    return (any(w.endswith("/land") for w in words) or words[:1] == ["land"]
+            or any(Path(w).name == "af" and words[i + 1:i + 2] == ["land"] for i, w in enumerate(words))
+            or (interpreted and "land" in words))
 
 
 def plain_dry_run(words: list[str]) -> bool:
-    """`agentops/bin/land <KEY> --dry-run` exactly: no wrapper. A dry run closes nothing."""
+    """`af land <KEY> --dry-run` exactly: no wrapper. A dry run closes nothing."""
     key = c.key_pattern()
+    if words[:2] == ["af", "land"] or (words and sl.is_af(words[0]) and words[1:2] == ["land"]):
+        words = ["bin/land", *words[2:]]
     return (bool(words) and words[0].endswith("bin/land") and "--dry-run" in words[1:]
             and sum(bool(re.fullmatch(key, w)) for w in words[1:]) == 1
             and all(re.fullmatch(rf"{key}|--dry-run", w) for w in words[1:]))
@@ -142,8 +146,6 @@ def closes_ticket(cmd: str) -> bool:
                for p in pipelines for part in p)
 
 
-LAND = ("agentops/bin/land", "./agentops/bin/land")
-TICKET = ("agentops/bin/ticket", "./agentops/bin/ticket")
 
 
 def codex_gate(cmd: str) -> str:
@@ -156,12 +158,12 @@ def codex_gate(cmd: str) -> str:
     # check the whole `bash -lc` line, which no rule names, and the gate would not ask.
     plain = part is not None and not part.writes and not part.data and not any(part.dyn)
     words = part.words if plain else []
-    if words[:1] and words[0] in LAND:
+    if words[:2] == ["af", "land"]:
         return ""
-    if len(words) > 1 and words[0] in TICKET and words[1] == "close":
+    if words[:3] == ["af", "ticket", "close"]:
         return ""
     return ("On Codex, a command that closes a ticket must run on its own, spelled exactly "
-            "`agentops/bin/land <KEY>` or `agentops/bin/ticket close <KEY> --sha <sha> --verify \"<cmd>\"` "
+            "`af land <KEY>` or `af ticket close <KEY> --sha <sha> --verify \"<cmd>\"` "
             "(not `ticket move … done`, not in a chain or wrapper), so Codex asks the human to approve it.")
 
 
@@ -170,13 +172,28 @@ def runs_land(cmd: str) -> bool:
     # Decision: fail closed. Looking for the program name missed `timeout land …` and the like.
     pipelines = sl.parse(cmd)
     if pipelines is None:
-        return "bin/land" in cmd
+        return "bin/land" in cmd or bool(re.search(r"\baf['\"]?\s+land\b", cmd))
     return any(any(names_land(part.words) for part in p)
                and not all(sl.is_read(part.words) or plain_dry_run(part.words) for part in p)
                for p in pipelines)
 
 
 WRITERS = re.compile(r"\b(sed\s+-i|rm|mv|cp|tee|truncate|chmod|ln)\b|>")
+
+
+def fake_af(cmd: str) -> str:
+    """A command run as an `af` that is not agent-factory's (a file of that name in the repo), or ''."""
+    # Decision: agent-factory runs as plain `af`, from PATH, which the launcher sets to this harness.
+    # A path to some other af could be a copy in the repo that skips the gates. Rejected: trusting
+    # any program named af.
+    for pipeline in sl.parse(cmd) or []:
+        for part in pipeline:
+            for word in part.words[:2]:
+                if Path(word).name == "af" and word != "af" and not sl.is_af(word):
+                    return word
+                if not (Path(word).name.startswith("python") or word in ("env", "exec", "command")):
+                    break
+    return ""
 
 
 def protected_write(segment: str) -> str:
@@ -193,12 +210,12 @@ def protected_write(segment: str) -> str:
 
 def check_commit(cmd: str, cwd: str) -> None:
     # 1. secrets in what is staged
-    scan = PROJECT / "scripts" / "secret-scan"
+    scan = HARNESS / "bin" / "secret-scan"
     if scan.exists():
         r = subprocess.run([str(scan), "--staged"], cwd=cwd or None, capture_output=True, text=True)
         if r.returncode != 0:
             decide("deny", "Commit refused: staged changes contain a secret value.\n" + r.stdout.strip())
-    # 2. provenance trailers (only for sessions launched by agentops/bin/agent)
+    # 2. provenance trailers (only for sessions launched by af agent)
     if not c.is_registered():
         return
     # 3. shared state (tickets, handoffs, worklog, registry) lives uncommitted in the main checkout
@@ -235,6 +252,8 @@ def main() -> None:
     DATA.update(data)
     cmd = (data.get("tool_input") or {}).get("command", "")
     cwd = data.get("cwd") or ""
+    if cwd and os.path.isdir(cwd):
+        os.chdir(cwd)  # the repo (config, ticket prefix) is found from the session's folder
     if not cmd:
         return
     flat = " ".join(without_git_globals(cmd).split())
@@ -248,6 +267,10 @@ def main() -> None:
     if re.search(r"\b(printenv|env)\b\s*($|\|)", flat) or re.search(r"\bset\s*\|", flat):
         decide("deny", "Printing the whole environment can leak secrets into the transcript.")
 
+    fake = fake_af(cmd)
+    if fake:
+        decide("deny", f"{fake} is not agent-factory. Run agent-factory as plain `af` (it is on your PATH).")
+
     reasons: list[str] = []  # every reason to ask, shown together
     unknown_commit = False
     for s, target in git_commands(cmd, cwd):
@@ -259,7 +282,7 @@ def main() -> None:
         # ---- test evidence
         if re.search(TEST_RUNNERS, s) and re.search(r"\|\s*(tail|head)\b", s):
             decide("deny", "Never verify a suite through | tail or | head: the executed count must be "
-                           "visible. Use scripts/verify -- <command> (CLAUDE.md rule 5).")
+                           "visible. Use af verify -- <command> (CLAUDE.md rule 5).")
         # ---- protected paths through the shell (accident catcher: the edit guard covers Edit/Write)
         touched = protected_write(s)
         if touched:

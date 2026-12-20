@@ -1,5 +1,5 @@
 # session-name glob	path glob	($NAME = the session's own name; first column is matched against it)
-# Read by .claude/hooks/guard_ownership.py (banner) and agentops/bin/land (diff check).
+# Read by agent-factory's banner (what a session may edit) and `af land` (diff check).
 # Paths are relative to the session's checkout or worktree.
 
 # The codebase is open to every role except ops. [!o]* = any session name not starting with "o".
@@ -11,7 +11,7 @@
 *	agentops/worklog/$NAME.md
 *	test-output/*
 
-# The harness manager: tooling only, no product code
+# The harness manager: the team's settings and the repo's own Claude/Codex files, no product code
 ops	.claude/*
 ops	.codex/*
 ops	.agents/*

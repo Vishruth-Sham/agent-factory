@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
-"""Start, resume and lay out Claude Code and Codex sessions in this repo's tmux session
+"""Start, resume and lay out Claude Code sessions in this repo's tmux session
 (`tmux_session` in agentops/config, default `agents`).
 
-  agent start <name> [--role R] [--ticket AF-N] [--lead L] [--effort E] [--model M]
-                     [--runtime claude|codex] [--prompt "…"]
-  agent resume <name>            reopen a session by name, in its own folder, same pane if it exists
-  agent up [--open]              morning: resume the leads, active tickets' sessions and any left open; --open: iTerm
-  agent down [--checkpoint]      night: optional checkpoint prompt, back up transcripts, report, detach
-  agent list                     sessions from the registry with their live state
-  agent open                     open an iTerm window attached to the team
-  agent attach [--plain]         attach; in iTerm each tmux window opens as an iTerm tab (-CC)
+  af agent start <name> [--role R] [--ticket AF-N] [--lead L] [--effort E] [--model M] [--prompt "…"]
+  af agent resume <name>         reopen a session by name, in its own folder, same pane if it exists
+  af agent up [--open]           morning: resume the leads, active tickets' sessions and any left open; --open: iTerm
+  af agent down [--checkpoint]   night: optional checkpoint prompt, back up transcripts, report, detach
+  af agent list                  sessions from the registry with their live state
+  af agent open                  open an iTerm window attached to the team
+  af agent attach [--plain]      attach; in iTerm each tmux window opens as an iTerm tab (-CC)
+
+Nothing of agent-factory is in the repo: each session is launched with this harness as a plugin
+(role prompts as agent-factory:<role>, skills as agent-factory:<skill>), its settings.json (hooks,
+deny rules) added to the repo's own, rules.md appended to the system prompt, and `af` on PATH.
 
 Any number of sessions can share a role: name them <role> or <role>-<area> (lead, lead-web,
-lead-billing, eng-api, qa-2 …). Models, efforts and runtimes come from agentops/roles.tsv; --runtime
-runs one session on the other one (a Codex engineer in a Claude team, or the other way round). Roles marked worktree=yes in roles.tsv (engineers, ops) get their
+lead-billing, eng-api, qa-2 …). Models and efforts come from agentops/roles.tsv. Codex sessions are
+parked in this version (they need files in the repo). Roles marked worktree=yes in roles.tsv (engineers, ops) get their
 own git worktree at .worktrees/<name> on branch wt/<name>.
 
 Layout: one tmux session per repo, one window per session, named after it (no splits):
-  0 dashboard   the live view (agentops/bin/status --watch)
+  0 dashboard   the live view (af status --watch)
   needs-me      only the sessions waiting on you (status --needs-me --watch); `agent up` adds it
   lead, cto, qa, eng-api, ops …   each in its own window
 In iTerm (`attach`, `open`) every window is its own tab, titled with the session's name.
@@ -129,7 +132,7 @@ def pane_for(name: str) -> dict | None:
 
 
 def dashboard_cmd() -> str:
-    return f"{shlex.quote(str(c.main_root() / 'agentops' / 'bin' / 'status'))} --watch"
+    return f"{shlex.quote(str(c.harness_link() / 'bin' / 'status'))} --watch"
 
 
 def ensure_session() -> None:
@@ -163,7 +166,7 @@ def ensure_needs_me() -> None:
     """Window `needs-me`: only the sessions waiting on the human."""
     if pane_for("needs-me"):
         return
-    cmd = f"{shlex.quote(str(c.main_root() / 'agentops' / 'bin' / 'status'))} --needs-me --watch"
+    cmd = f"{shlex.quote(str(c.harness_link() / 'bin' / 'status'))} --needs-me --watch"
     proc = tmux("new-window", "-d", "-t", TARGET, "-n", "needs-me", "-c", str(c.main_root()),
                 "-P", "-F", "#{pane_id}", cmd)
     tmux("set", "-p", "-t", proc.stdout.strip(), "@name", "needs-me")
@@ -198,14 +201,17 @@ def new_pane(name: str, cwd: Path, command: str) -> str:
 
 def launch_command(name: str, role: str, cwd: Path, ticket: str, model: str, effort: str,
                    resume_id: str | None, prompt: str | None, lead: str = "", runtime: str = "claude") -> str:
+    home = c.harness_link()
     env = {
         "AGENT_NAME": name, "AGENT_ROLE": role, "AGENT_TICKET": ticket or "",
         "AGENT_MODEL": model, "AGENT_EFFORT": effort, "AGENT_LEAD": lead,
         "AGENT_RUNTIME": runtime, "AGENTOPS_MAIN": str(c.main_root()),
+        "AF_HOME": str(home), "PATH": path_with_af(home),
     }
     if runtime == "codex":
         return codex_launch(name, role, cwd, env, model, effort, resume_id, prompt)
-    args = [CLAUDE, "-n", name, "--agent", role, "--model", model, "--effort", effort]
+    args = [CLAUDE, "-n", name, *c.claude_args(home), "--agent", f"{PLUGIN}:{role}",
+            "--model", model, "--effort", effort]
     if resume_id:
         args += ["-r", resume_id]
     if prompt:
@@ -214,7 +220,23 @@ def launch_command(name: str, role: str, cwd: Path, ticket: str, model: str, eff
     return f"cd {shlex.quote(str(cwd))} && exec env {env_part} {' '.join(shlex.quote(x) for x in args)}"
 
 
+PLUGIN = "agent-factory"  # the name in .claude-plugin/plugin.json: roles are agent-factory:<role>
+
+
+def path_with_af(home: Path) -> str:
+    """PATH with this harness's bin first, so `af` in a session is this version's."""
+    rest = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and p != str(home / "bin")]
+    return os.pathsep.join([str(home / "bin"), *rest])
+
+
 # --------------------------------------------------------------------------- Codex
+# Parked: a Codex session needs .codex/ and AGENTS.md in the repo, which this version no longer
+# writes. The code stays for the Codex pass; codex_parked() refuses before any of it runs.
+
+def codex_parked() -> None:
+    c.fail("Codex sessions are parked in this version of agent-factory: they still need files inside "
+           "the repo. Use --runtime claude, or set the role's runtime to claude in agentops/roles.tsv.")
+
 
 def codex_model(model: str) -> str:
     """The model a Codex session runs: roles.tsv's, unless that names a Claude model; then
@@ -226,8 +248,8 @@ def codex_model(model: str) -> str:
 
 
 def role_prompt(role: str) -> str:
-    """The body of .claude/agents/<role>.md, without its front matter."""
-    path = c.main_root() / ".claude" / "agents" / f"{role}.md"
+    """The body of the harness's agents/<role>.md, without its front matter."""
+    path = c.HARNESS / "agents" / f"{role}.md"
     try:
         text = path.read_text()
     except OSError:
@@ -245,7 +267,7 @@ def codex_instructions(role: str) -> str:
     # soon as the project section was filled in.
     root = c.main_root()
     parts = []
-    for path in (root / "agentops" / "codex.md", root / "CLAUDE.agent-factory.md"):
+    for path in (c.HARNESS / "codex" / "codex.md", c.HARNESS / "rules.md"):
         try:
             parts.append(path.read_text().strip())
         except OSError:
@@ -292,7 +314,7 @@ def codex_launch(name: str, role: str, cwd: Path, env: dict, model: str, effort:
     if prompt:
         args.append(prompt)
     script = c.state_dir() / f"launch-{name}.sh"
-    lines = ["#!/bin/sh", f"# written by agentops/bin/agent for {name} ({role}, codex)",
+    lines = ["#!/bin/sh", f"# written by af agent for {name} ({role}, codex)",
              f"cd {shlex.quote(str(cwd))} || exit 1"]
     lines += [f"export {k}={shlex.quote(v)}" for k, v in env.items()]
     lines.append("exec " + " ".join(shlex.quote(x) for x in args))
@@ -331,15 +353,17 @@ def cmd_start(a) -> None:
     conf = roles().get(role)
     if not conf:
         c.fail(f"role {role} is not in agentops/roles.tsv")
+    runtime = runtime_for(getattr(a, "runtime", None), conf)
+    if runtime == "codex":
+        codex_parked()
+        codex_preflight()
     p = pane_for(name)
     if p and not p["dead"]:
-        c.fail(f"{name} is already running (pane {p['id']}); use `agent resume {name}` after it exits")
+        c.fail(f"{name} is already running (pane {p['id']}); use `af agent resume {name}` after it exits")
     cwd = ensure_worktree(name) if conf["worktree"] else c.main_root()
     model = a.model or conf["model"]
     effort = a.effort or conf["effort"]
-    runtime = runtime_for(getattr(a, "runtime", None), conf)
     if runtime == "codex":
-        codex_preflight()
         model = codex_model(model) or "codex"  # what the banner and dashboard show
     lead = lead_for(name, role, a.ticket, getattr(a, "lead", None))
     cmd = launch_command(name, role, cwd, a.ticket or "", model, effort, None, a.prompt, lead, runtime)
@@ -374,6 +398,8 @@ def cmd_resume(a) -> None:
     conf = roles().get(role, {"model": row.get("model") or "sonnet", "effort": row.get("effort") or "medium",
                               "runtime": "claude"})
     runtime = runtime_for(None, conf, row)
+    if runtime == "codex":
+        codex_parked()
     transcript = row.get("transcript_path") or ""
     if transcript and not Path(transcript).exists():
         # Claude Code writes a transcript only after the first message: a session that was opened
@@ -386,7 +412,7 @@ def cmd_resume(a) -> None:
     if not cwd.exists():
         c.fail(f"{cwd} no longer exists; resume needs the session's original folder")
     prompt = ("You were resumed after a restart. Reread your ticket "
-              "(agentops/bin/ticket show $AGENT_TICKET) and your last handoff, then continue.")
+              "(af ticket show $AGENT_TICKET) and your last handoff, then continue.")
     model, effort = resume_settings(role, row, conf)
     if runtime == "codex":
         codex_preflight()
@@ -454,7 +480,7 @@ def cmd_up(a) -> None:
     if getattr(a, "open", False):
         cmd_open(a)
     else:
-        print("attach with: agentops/bin/agent attach")
+        print("attach with: af agent attach")
 
 
 def cmd_down(a) -> None:
@@ -467,8 +493,8 @@ def cmd_down(a) -> None:
                 tmux("send-keys", "-t", p["id"], msg, "Enter")
         print("checkpoint prompt sent to every live session; run `agent down` again once they're idle")
         return
-    subprocess.run([str(root / "agentops/bin/transcripts"), "backup"])
-    subprocess.run([str(root / "agentops/bin/report")])
+    subprocess.run([str(c.bin_path("transcripts")), "backup"], cwd=root)
+    subprocess.run([str(c.bin_path("report"))], cwd=root)
     if session_exists():
         tmux("detach-client", "-s", TARGET)
     print(f"down: transcripts backed up, report written, tmux detached. Sessions keep running; "
@@ -506,30 +532,30 @@ def cmd_open(a) -> None:
         print("already open in a terminal (switch to it; ⌘` cycles iTerm windows)")
         return
     if subprocess.run(["open", "-Ra", "iTerm"], capture_output=True).returncode != 0:  # any install location
-        print("iTerm not found: in any terminal run  agentops/bin/agent attach")
+        print("iTerm not found: in any terminal run  af agent attach")
         return
     root = str(c.main_root()).replace("'", "'\\''")
+    af = str(c.harness_link() / "bin" / "af").replace("'", "'\\''")
     script = ('on run argv\n tell application "iTerm"\n activate\n'
               '  set w to (create window with default profile)\n'
               '  tell current session of w to write text (item 1 of argv)\n end tell\nend run')
-    r = subprocess.run(["osascript", "-e", script, f"cd '{root}' && agentops/bin/agent attach"],
+    r = subprocess.run(["osascript", "-e", script, f"cd '{root}' && '{af}' agent attach"],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        print("couldn't open iTerm (" + r.stderr.strip()[:200] + "); run  agentops/bin/agent attach")
+        print("couldn't open iTerm (" + r.stderr.strip()[:200] + "); run  af agent attach")
     else:
         print("opened iTerm: one tab per session (dashboard, lead, …)")
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog="agent", description=__doc__,
+    p = argparse.ArgumentParser(prog="af agent", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start"); s.add_argument("name"); s.add_argument("--role")
     s.add_argument("--lead", help="the lead this session reports to (default: the lead starting it, "
                                   "else the ticket's lead)")
     s.add_argument("--ticket"); s.add_argument("--model"); s.add_argument("--effort"); s.add_argument("--prompt")
-    s.add_argument("--runtime", choices=c.RUNTIMES, help="claude (Claude Code) or codex (OpenAI Codex CLI); "
-                                                        "default: the role's runtime in roles.tsv")
+    s.add_argument("--runtime", choices=c.RUNTIMES, help="claude (Claude Code); codex is parked in this version")
     s.set_defaults(f=cmd_start)
     s = sub.add_parser("resume"); s.add_argument("name"); s.set_defaults(f=cmd_resume)
     s = sub.add_parser("up"); s.add_argument("--open", action="store_true", help="then open iTerm attached")
@@ -540,6 +566,8 @@ def main() -> None:
     s = sub.add_parser("attach"); s.set_defaults(f=cmd_attach)
     s.add_argument("--plain", action="store_true", help="classic tmux attach even inside iTerm")
     a = p.parse_args()
+    if a.cmd not in ("list",):
+        c.check_format()
     a.f(a)
 
 

@@ -1,0 +1,5 @@
+{
+  "name": "agent-factory",
+  "description": "Teams of Claude Code sessions working a ticket board: role prompts and skills. Loaded by `af agent` with --plugin-dir; the hooks come from settings.json.",
+  "author": { "name": "agent-factory" }
+}

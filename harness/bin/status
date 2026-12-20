@@ -266,7 +266,7 @@ def brief(lead: str | None = None) -> str:
         if s.get("role") == "lead" or not mine(s.get("lead") or lead_of_ticket.get(s.get("ticket", ""), ""), lead):
             continue
         if s["state"].startswith("dead"):
-            out.append(f"{name}: crashed (no SessionEnd). Resume: agentops/bin/agent resume {name}")
+            out.append(f"{name}: crashed (no SessionEnd). Resume: af agent resume {name}")
         elif s["state"].startswith("stale"):
             out.append(f"{name}: {s['state']} on {s.get('ticket') or 'no ticket'}")
         elif s["state"] == "waiting for you":

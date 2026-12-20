@@ -13,7 +13,7 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]  # the checkout this file is in (hooks run from the main one)
+AF = Path(__file__).resolve().parents[1] / "bin" / "af"  # this agent-factory version's command
 PUNCT = "();<>|&\n"
 HEAD = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2")
 # `git commit -m "$(cat <<'EOF' … EOF)"` is a string, not a command: the quoted delimiter runs nothing.
@@ -165,15 +165,17 @@ def parse(line: str) -> list[list[Command]] | None:
     return [p for p in full if p]
 
 
-def repo_file(word: str, here: str, relative: str) -> bool:
-    """True when `word` is `relative` in this checkout or one of its worktrees. A copy elsewhere, or a
-    path that only ends the same way, is not it."""
-    try:
-        parts = Path(os.path.realpath(os.path.join(here, os.path.expanduser(word)))).relative_to(ROOT.resolve()).parts
-    except ValueError:
+def is_af(word: str, here: str = "") -> bool:
+    """True when `word` runs agent-factory's own `af`: the bare name (PATH, which the launcher sets to
+    the harness) or a path to the harness's bin/af. A file named af elsewhere is not it."""
+    if word == "af":
+        return True
+    if os.path.basename(word) != "af":
         return False
-    want = Path(relative).parts
-    return parts == want or (parts[:1] == (".worktrees",) and parts[2:] == want)
+    try:
+        return Path(os.path.realpath(os.path.join(here or os.getcwd(), os.path.expanduser(word)))) == AF.resolve()
+    except OSError:
+        return False
 
 
 def git_reads(args: list[str]) -> bool:
@@ -199,7 +201,7 @@ def is_read(words: list[str], here: str = "") -> bool:
     # make a reader run a program, and a bare assignment can carry a name into a later command.
     if not words or re.fullmatch(r"\w+=.*", words[0]):
         return False
-    if repo_file(words[0], here or os.getcwd(), "agentops/bin/ticket"):  # `ticket move --verify` runs its argument
+    if is_af(words[0], here) and words[1:2] == ["ticket"]:  # `ticket move --verify` runs its argument
         return not any(w.startswith("--verify") for w in words)
     folder, name = os.path.split(words[0])
     if folder not in SYSTEM or name not in READERS:

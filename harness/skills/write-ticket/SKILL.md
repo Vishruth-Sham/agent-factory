@@ -7,8 +7,8 @@ description: Turn a design decision, ADR or contract into a well-formed ticket w
 1. One ticket = one area, one owner, one handoff. Split anything bigger.
 2. Create it:
    ```bash
-   agentops/bin/ticket new --type task --title "<imperative title>" --epic AF-<epic> \
-     --component <area> --priority <p> --verify "scripts/verify --name <area> -- <test command>" \
+   af ticket new --type task --title "<imperative title>" --epic AF-<epic> \
+     --component <area> --priority <p> --verify "af verify --name <area> -- <test command>" \
      --body-file <your scratchpad>/ticket.md
    ```
    Write the description to that file first with the Write tool: on the command line (even in a
@@ -19,5 +19,5 @@ description: Turn a design decision, ADR or contract into a well-formed ticket w
    - **Contracts used**: files in `docs/contracts/`.
    - **Acceptance criteria**: numbered, each machine-checkable (a test name, a command and its expected output).
    - **Out of scope**.
-3. Dependencies: `agentops/bin/ticket link <key> blocked-by <other>`.
+3. Dependencies: `af ticket link <key> blocked-by <other>`.
 4. Epics follow the project's milestones (e.g. Setup, MVP, Hardening, Release): `ticket new --type epic`.
