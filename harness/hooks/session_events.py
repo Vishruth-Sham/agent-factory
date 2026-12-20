@@ -53,7 +53,7 @@ def short_action(data: dict) -> str:
 def banner(ident: dict, sid: str, cwd: str) -> str:
     if not ident["name"]:
         return (f"agentops: this session was started by hand (session {sid}). No ownership limits apply; "
-                "the safety guards in .claude/hooks still do.")
+                "agent-factory's safety guards still do.")
     on = ", on Codex" if ident["runtime"] == "codex" else ""
     lines = [
         f"agentops: you are **{ident['name']}** (role {ident['role']}, {ident['model']}·{ident['effort']}{on}).",
@@ -268,7 +268,7 @@ def write_turn(ident: dict, sid: str, who: str, prompt: str, actions: list, answ
         with out.open("a") as f:
             if new:
                 f.write(f"# {name} ({ident['role'] or 'human'}) — conversations {day}\n"
-                        "_Appended automatically at the end of every turn by .claude/hooks/session_events.py._\n")
+                        "_Appended automatically at the end of every turn by agent-factory (session_events.py)._\n")
             f.write(f"\n---\n\n### {c.now()} · {who} → {name} · session {sid[:8]}\n\n"
                     + "\n".join("> " + l for l in prompt.splitlines()) + "\n\n"
                     + ("**What it did:**\n" + "".join(f"- {a}\n" for a in actions) + "\n" if actions else "")

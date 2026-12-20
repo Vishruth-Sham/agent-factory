@@ -6,7 +6,7 @@ Order of checks:
 1. .env files: denied to everyone.
 2. Protected paths (the `protected` globs in agentops/config): denied.
 3. agentops/tickets/: denied; only af ticket writes tickets.
-4. Everything else: allowed. Who works where is a convention (CLAUDE.md, .claude/ownership.tsv),
+4. Everything else: allowed. Who works where is a convention (the rules, agentops/ownership.tsv),
    not a prompt.
 """
 import json

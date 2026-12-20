@@ -15,7 +15,7 @@ description: Turn a design decision, ADR or contract into a well-formed ticket w
    heredoc) the shell guard reads it, and gate words in it make it ask the human.
    The description must contain:
    - **Goal**: one paragraph, in terms of the project's spec or the user's ask.
-   - **Owned paths**: globs. They say where the engineer works; product code needs no `.claude/ownership.tsv` rows.
+   - **Owned paths**: globs. They say where the engineer works; product code needs no `agentops/ownership.tsv` rows.
    - **Contracts used**: files in `docs/contracts/`.
    - **Acceptance criteria**: numbered, each machine-checkable (a test name, a command and its expected output).
    - **Out of scope**.
