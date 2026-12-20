@@ -40,7 +40,12 @@ public func runProcess(_ exe: String, _ args: [String], cwd: URL? = nil, env: [S
     let group = DispatchGroup()
     group.enter(); DispatchQueue.global().async { o = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
     group.enter(); DispatchQueue.global().async { e = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-    if group.wait(timeout: .now() + timeout) == .timedOut { p.terminate() }
+    if group.wait(timeout: .now() + timeout) == .timedOut {
+        p.terminate()
+        // A child that ignores SIGTERM must not hang the caller: SIGKILL after a short grace.
+        if exited.wait(timeout: .now() + 2) == .timedOut { kill(p.processIdentifier, SIGKILL) }
+        else { exited.signal() }
+    }
     exited.wait()
     return ProcessResult(code: p.terminationStatus, out: String(decoding: o, as: UTF8.self), err: String(decoding: e, as: UTF8.self))
 }
@@ -97,10 +102,13 @@ public struct TmuxBridge: Sendable {
     /// The single command that creates a private view session grouped with the team session and attaches
     /// to it; checked on this Mac's tmux by TermCheck (Phase 1). The attaching client sets
     /// destroy-unattached on itself, so the view session goes when the client does.
-    public func viewCommand(viewName: String, windowId: String, readOnly: Bool) -> [String] {
-        var a = base + ["new-session", "-t", "=\(session)", "-s", viewName]
-        if readOnly { a += ["-f", "read-only"] }
-        return a + [";", "set", "destroy-unattached", "on", ";", "set", "status", "off", ";", "select-window", "-t", windowId]
+    ///
+    /// Decision: never attach with `-f read-only`. On tmux 3.8 a read-only client on the server makes
+    /// every `send-keys` to it fail ("client is read-only"), so Approve, Deny, Tell it and af msg broke
+    /// while the human watched. Watch mode drops keys and mouse input inside the app instead.
+    public func viewCommand(viewName: String, windowId: String) -> [String] {
+        base + ["new-session", "-t", "=\(session)", "-s", viewName]
+            + [";", "set", "destroy-unattached", "on", ";", "set", "status", "off", ";", "select-window", "-t", windowId]
     }
 
     public func selectWindow(viewName: String, windowId: String) {

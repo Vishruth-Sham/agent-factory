@@ -9,21 +9,22 @@ struct LandView: View {
     @Local private var diffFiles: [String] = []
     @Local private var dirtyFiles: [String] = []
     @Local private var showFiles = false
+    @Local private var showDiff = false
+    @Local private var diffText = ""
+    /// The lead asking to land, and the key it asks about: read in runChecks (it captures the
+    /// lead's pane), never from the view body on the main thread.
+    @Local private var askerName: String?
+    @Local private var askedKey = ""
 
     struct Check: Identifiable { let id = UUID(); let ok: Bool?; let text: String }
 
     /// The lead asking to land this key, if any.
-    var asker: TeamSession? {
-        repo.team.leads.first { l in repo.team.isLandAsk(l) && repo.team.askedTicket(l, paneText: app.preview(l.name, in: repo)) == effectiveKey }
-    }
+    var asker: TeamSession? { askerName.flatMap { repo.team.byName[$0] } }
 
-    var effectiveKey: String {
-        if !key.isEmpty { return key.uppercased() }
-        for l in repo.team.leads where repo.team.isLandAsk(l) {
-            if let k = repo.team.askedTicket(l, paneText: app.preview(l.name, in: repo)) { return k }
-        }
-        return ""
-    }
+    var effectiveKey: String { key.isEmpty ? askedKey : key.uppercased() }
+
+    /// Paths only a lead or ops may change in a landed diff (land's HARNESS list).
+    static let harnessPaths = [".claude/", ".codex/", ".agents/", "agentops/", "CLAUDE.md", "AGENTS.md"]
 
     var body: some View {
         let k = effectiveKey
@@ -35,6 +36,7 @@ struct LandView: View {
                     header(t, lead: lead)
                     outcome(t)
                     checksCard
+                    changesCard(t)
                     afterYesCard
                     actions(t, lead: lead)
                 } else if let l = repo.team.leads.first(where: { repo.team.isLandAsk($0) }) {
@@ -48,8 +50,8 @@ struct LandView: View {
             .padding(Space.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: k) { await runChecks(k) }
-        .onChange(of: repo.lastLoaded) { Task { await runChecks(k) } }
+        .task(id: key) { await findAsker(); await runChecks(effectiveKey) }
+        .onChange(of: repo.lastLoaded) { Task { await findAsker(); await runChecks(effectiveKey) } }
     }
 
     func header(_ t: Ticket, lead: TeamSession?) -> some View {
@@ -81,8 +83,40 @@ struct LandView: View {
                     }
                 }
                 if !dirtyFiles.isEmpty {
-                    Button(showFiles ? "Hide files" : "Show files") { showFiles.toggle() }.buttonStyle(.ghost)
+                    Button(showFiles ? "Hide uncommitted files" : "Show uncommitted files") { showFiles.toggle() }.buttonStyle(.ghost)
                     if showFiles { Text(dirtyFiles.joined(separator: "\n")).font(Theme.mono).textSelection(.enabled) }
+                }
+            }
+        }
+    }
+
+    /// What the ticket changes and how it is tested: the files in its commit, a diff, the command.
+    func changesCard(_ t: Ticket) -> some View {
+        let h = repo.snap.handoff(engineer: t.assignee, key: t.key)
+        let test = t.verify.isEmpty ? (h?.verify ?? "") : t.verify
+        return Card {
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text("Changes").font(Theme.headline)
+                if diffFiles.isEmpty {
+                    Text(h == nil ? "No handoff commit to compare." : "Reading the commit…").font(Theme.caption).foregroundStyle(Theme.textTertiary)
+                } else {
+                    Text("\(plural(diffFiles.count, "file")) changed in \(h?.commit.prefix(10) ?? "")").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    Text(diffFiles.joined(separator: "\n")).font(Theme.mono).textSelection(.enabled)
+                    Button(showDiff ? "Hide diff" : "Show diff") {
+                        showDiff.toggle()
+                        if showDiff, diffText.isEmpty, let c = h?.commit { Task { diffText = (await repo.git(["diff", "--no-color", "\(repo.mainBranch)...\(c)"])).out } }
+                    }.buttonStyle(.ghost)
+                    if showDiff {
+                        ScrollView { Text(diffText.isEmpty ? "Loading…" : diffText).font(Theme.monoSmall).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading) }
+                            .frame(maxHeight: 360)
+                    }
+                }
+                Text("Test command").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                Text(test.isEmpty ? "None recorded" : test).font(Theme.mono).textSelection(.enabled)
+                if t.verify.isEmpty {
+                    Text("The ticket has no verify: command, so land runs the engineer’s own command from the handoff.")
+                        .font(Theme.caption).foregroundStyle(Color.dyn(0xE2B54C, 0xB7861C)).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -92,7 +126,7 @@ struct LandView: View {
         Card {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("What happens after yes").font(Theme.headline)
-                Text("land reruns the handoff’s tests at that commit, compares the counts with the handoff, repeats the ownership and protected-path checks, and refuses on any failure. Your yes is safe even if a pre-check above has gone stale.")
+                Text("land reruns the tests at that commit (the ticket’s verify: command when it has one, and refuses if the handoff’s differs), compares the counts with the handoff, repeats the ownership and protected-path checks against the committed settings, and refuses on any failure. These checks catch a stale pre-check above, but they trust the test command: read it before you approve.")
                     .font(Theme.bodyFont).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -138,6 +172,22 @@ struct LandView: View {
         return turn.answer
     }
 
+    /// Which waiting lead asks to land which key: the state file first, then the lead's screen
+    /// (captured off the main thread).
+    func findAsker() async {
+        let leads = repo.team.leads.filter { repo.team.isLandAsk($0) }
+        var found: (String, String)?
+        for l in leads {
+            let pane = repo.pane(for: l.name), bridge = repo.tmux
+            let text: String? = await Task.detached { pane.flatMap { p in bridge?.capture(p.paneId, lines: 40, escapes: false) } }.value
+            if let k = repo.team.askedTicket(l, paneText: text) {
+                if key.isEmpty || k == key.uppercased() { found = (l.name, k); break }
+            }
+        }
+        askerName = found?.0
+        askedKey = found?.1 ?? ""
+    }
+
     func runChecks(_ key: String) async {
         guard let t = repo.snap.ticket(key) else { checks = []; return }
         var out: [Check] = []
@@ -155,16 +205,25 @@ struct LandView: View {
         if let h, !h.commit.isEmpty {
             let r = await repo.git(["diff", "--name-only", "--no-renames", "\(repo.mainBranch)...\(h.commit)"])
             diffFiles = r.out.split(separator: "\n").map(String.init)
-            let notOwned = diffFiles.filter { !repo.snap.ownership.owns(t.assignee, $0) }
+            let assigneeRole = repo.team.byName[t.assignee]?.role ?? ""
+            let notOwned = diffFiles.filter { f in
+                !repo.snap.ownership.owns(t.assignee, f)
+                    || (Self.harnessPaths.contains { f.hasPrefix($0) } && !["ops", "lead"].contains(assigneeRole))
+            }
             let prot = diffFiles.filter { repo.snap.config.isProtected($0) }
             out.append(Check(ok: r.ok && notOwned.isEmpty, text: r.ok ? (notOwned.isEmpty ? (diffFiles.count == 1 ? "The changed file is owned by \(t.assignee)" : "All \(diffFiles.count) changed files are owned by \(t.assignee)") : "Not owned by \(t.assignee): \(notOwned.joined(separator: ", "))") : "Couldn’t diff: \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"))
             out.append(Check(ok: prot.isEmpty, text: prot.isEmpty ? "No protected paths changed" : "Protected: \(prot.joined(separator: ", "))"))
         }
         let branch = await repo.git(["rev-parse", "--abbrev-ref", "HEAD"])
         let status = await repo.git(["status", "--porcelain"])
-        dirtyFiles = status.out.split(separator: "\n").map(String.init)
+        // Records under agentops/ change all the time and land commits them itself: only other
+        // uncommitted changes are worth a warning.
+        dirtyFiles = status.out.split(separator: "\n").map(String.init).filter { line in
+            let path = line.count > 3 ? String(line.dropFirst(3)) : line
+            return !path.hasPrefix("agentops/") && !path.hasPrefix("\"agentops/")
+        }
         let onMain = branch.out.trimmingCharacters(in: .whitespacesAndNewlines) == repo.mainBranch
-        out.append(Check(ok: onMain && dirtyFiles.isEmpty, text: !onMain ? "Main checkout is on \(branch.out.trimmingCharacters(in: .whitespacesAndNewlines)), not \(repo.mainBranch) (land refuses)" : (dirtyFiles.isEmpty ? "Main checkout is on \(repo.mainBranch) and clean" : "Main checkout has \(plural(dirtyFiles.count, "uncommitted change"))")))
+        out.append(Check(ok: onMain && dirtyFiles.isEmpty, text: !onMain ? "Main checkout is on \(branch.out.trimmingCharacters(in: .whitespacesAndNewlines)), not \(repo.mainBranch) (land refuses)" : (dirtyFiles.isEmpty ? "Main checkout is on \(repo.mainBranch); nothing uncommitted outside agentops/" : "Main checkout has \(plural(dirtyFiles.count, "uncommitted change")) outside agentops/")))
         out.append(Check(ok: !repo.snap.landLockHeld, text: repo.snap.landLockHeld ? "Another land is running (land.lock held)" : "land.lock is free"))
         checks = out
     }

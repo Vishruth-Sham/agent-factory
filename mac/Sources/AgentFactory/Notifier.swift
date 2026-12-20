@@ -140,8 +140,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Call when <remote>/<main> moves, so the merge check re-runs.
-    func resetMergeChecks() { mergeChecks.removeAll() }
+    /// Called when <remote>/<main> moves (RepoModel watches the ref), so the merge check re-runs for
+    /// tickets merged after their first check.
+    func resetMergeChecks(_ r: RepoModel) {
+        let prefix = "\(r.id.path)|"
+        for k in mergeChecks.keys where k.hasPrefix(prefix) && mergeChecks[k] == false { mergeChecks.removeValue(forKey: k) }
+    }
 
     func mergedNotClosed(_ r: RepoModel, _ key: String) -> Bool {
         mergeChecks.contains { $0.key.hasPrefix("\(r.id.path)|\(key)|") && $0.value }

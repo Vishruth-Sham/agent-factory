@@ -22,6 +22,15 @@ public enum Harness {
         current(env: env).appendingPathComponent("bin/af")
     }
 
+    /// The secret `af answer` checks (AF_HUMAN_TOKEN) to know the human pressed Approve or Deny.
+    /// install.py writes it (mode 600); agent sessions are refused reads of it by the guards.
+    public static func humanToken(env: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        let url = home(env: env).appendingPathComponent("human-token")
+        guard let t = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let token = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
+    }
+
     public static func isInstalled(env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
         FileManager.default.isExecutableFile(atPath: af(env: env).path)
     }

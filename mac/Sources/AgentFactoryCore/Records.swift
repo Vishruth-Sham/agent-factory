@@ -144,6 +144,8 @@ public struct Ticket: Equatable, Sendable, Identifiable, Hashable {
     public var epic: String { self["epic"] }
     public var reporter: String { self["reporter"] }
     public var fixedIn: String { self["fixed_in"] }
+    /// The lead's test command; land runs it and refuses a handoff whose command differs.
+    public var verify: String { self["verify"] }
     public var updated: String { self["updated"] }
     public var created: String { self["created"] }
 
@@ -346,6 +348,7 @@ public struct Handoff: Equatable, Sendable {
         text.firstMatch("^\(k):\\s*(.+)$", options: .anchorsMatchLines)?[1]?.trimmed ?? ""
     }
     public var commit: String { field("COMMIT").split(separator: " ").first.map(String.init) ?? "" }
+    public var verify: String { field("VERIFY").trimmingCharacters(in: CharacterSet(charactersIn: "`")) }
 
     /// executed=, passed=, failed=, skipped= from the RESULT line.
     public var counts: [String: Int] {

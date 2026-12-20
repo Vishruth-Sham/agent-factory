@@ -97,7 +97,7 @@ struct Toolbar: ToolbarContent {
             primary
             Button { withAnimation(.snappy(duration: 0.28)) { app.rightPane = app.rightPane == .terminal ? .none : .terminal } } label: {
                 Image(systemName: "terminal")
-            }.buttonStyle(.icon).help("Show or hide the live terminal (⌘⌥T)")
+            }.buttonStyle(.icon).help("Show or hide the live terminal (⌘⌥T)").accessibilityLabel("Show or hide the live terminal (⌘⌥T)")
         }
     }
 
@@ -131,7 +131,7 @@ struct Breadcrumb: View {
             if let l = app.landTicket { sep; crumb(l.isEmpty ? "Land" : "Land \(l)") {} }
             Spacer()
             if !repo.tmuxRunning {
-                Text("Team not running (tmux session \(repo.snap.config.tmuxSession))").font(Theme.small).foregroundStyle(.secondary)
+                Text("Team not running (tmux session \(repo.tmuxSession))").font(Theme.small).foregroundStyle(.secondary)
             }
         }
         .font(Theme.small).padding(.horizontal, 14).padding(.vertical, 6)

@@ -99,13 +99,14 @@ func screen(_ v: LocalProcessTerminalView) -> String {
     env.removeValue(forKey: "TMUX"); env.removeValue(forKey: "TMUX_PANE")
     let envList = env.map { "\($0.key)=\($0.value)" }
 
-    // 2. Watch: the read-only view session, created and attached in one step.
+    // 2. Watch: the view session, created and attached in one step. Not tmux-read-only: on tmux 3.8
+    // a read-only client makes every send-keys to the server fail; the app drops input itself.
     let watchName = "afapp-\(getpid())-1"
     let tv = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 500))
     tv.processDelegate = delegate
     window.contentView = tv
     window.orderFront(nil)
-    tv.startProcess(executable: tmuxPath, args: viewCommand(readOnly: true, viewName: watchName, target: cart),
+    tv.startProcess(executable: tmuxPath, args: viewCommand(readOnly: false, viewName: watchName, target: cart),
                     environment: envList)
     sleep(1.5)
     check("view session exists after attach (destroy-unattached didn't kill it)",
@@ -117,12 +118,13 @@ func screen(_ v: LocalProcessTerminalView) -> String {
     check("`agent open` attached test unchanged by the app's client",
           tmux("list-clients", "-t", "agents").out == clientsBefore)
     let ro = tmux("list-clients", "-t", watchName, "-F", "#{client_readonly}").out
-    check("app client is read-only", ro == "1", ro)
+    check("app client is not tmux-read-only", ro == "0", ro)
 
-    tv.send(txt: "zzwatch\r")
+    // What af answer and af msg do while the human watches: type into a pane from outside.
+    let typed = tmux("send-keys", "-t", cart, "zzanswer", "Enter")
     sleep(0.8)
-    let cartPane = tmux("capture-pane", "-p", "-t", cart).out
-    check("Watch: keystrokes don't reach the agent", !cartPane.contains("zzwatch"))
+    check("send-keys works while a Watch view is attached", typed.code == 0, typed.out)
+    check("…and reaches the agent", tmux("capture-pane", "-p", "-t", cart).out.contains("zzanswer"))
 
     // 3. Switching agents: select-window on the same view session, no re-attach.
     tmux("select-window", "-t", "\(watchName):\(search)")

@@ -5,9 +5,12 @@ import SwiftUI
 ///
 /// The prompt is read from the agent's own pane by `af answer <name> --show` (polled while the agent
 /// waits: a guard marks the session waiting a moment before Claude Code draws the prompt), and shown
-/// so you see what you approve. Approve and Deny run `af answer <name> approve|deny --expect <that
-/// text>`, which refuses if the pane no longer shows the same prompt. Tell it… denies a showing
-/// prompt and then sends your text with `af msg`, i.e. "No, and here is what to do instead".
+/// so you see what you approve. Approve and Deny run `af answer <name> approve|deny --expect-digest
+/// <digest of the whole prompt>`, which refuses if any line of the prompt changed. Approve is offered
+/// only when the whole command is on screen and you have seen all of it: a long command must be
+/// expanded first, and a prompt that can't be read whole (or shows no command) is answered in the
+/// terminal. On a card, a land prompt's primary button opens the Land screen and its pre-checks.
+/// Tell it… denies a showing prompt and then sends your text with `af msg`.
 struct AnswerBar<Trailing: View>: View {
     @Environment(AppModel.self) var app
     let repo: RepoModel
@@ -19,24 +22,51 @@ struct AnswerBar<Trailing: View>: View {
     @Local private var busy = false
     @Local private var outcome: (ok: Bool, text: String)?
     @Local private var telling = false
+    @Local private var expanded = false
+    /// The prompt an answer was sent to that still shows: its buttons stay off until it changes,
+    /// so a second press can't type the number again.
+    @Local private var answeredDigest: String?
+
+    static var shownLines: Int { 8 }
 
     var showing: Bool { prompt?.ok == true }
+    var detail: [String] { prompt?.detail ?? [] }
+    var hidden: Int { max(0, detail.count - (large ? Self.shownLines : 1)) }
+    var stale: Bool { answeredDigest != nil && answeredDigest == prompt?.digest }
+    var landAsk: Bool { !large && repo.team.isLandAsk(s) }
+    /// Approve needs a prompt read whole, with a command, every line of it seen.
+    var canApprove: Bool { (prompt?.approvable ?? false) && !stale && (hidden == 0 || expanded) }
+
+    var approveHelp: String {
+        guard let p = prompt, p.ok else { return "No approval prompt on screen" }
+        if p.complete == false { return "Can’t read the whole prompt (\(p.problem ?? "cut off")): answer it in the terminal" }
+        if detail.isEmpty { return "The prompt shows no command: answer it in the terminal" }
+        if stale { return "Already answered; waiting for the prompt to change" }
+        if hidden > 0 && !expanded { return "Show all \(detail.count) lines first" }
+        return "Choose “1. Yes” (this once) in \(s.displayName)’s prompt"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: large ? Space.s : 6) {
             promptView
             HStack(spacing: 6) {
-                Button { Task { await answer(approve: true) } } label: {
-                    HStack(spacing: 5) {
-                        if busy { ProgressView().controlSize(.mini).tint(.white) }
-                        Text("Approve")
+                if landAsk {
+                    Button("Review…") { app.openLand(repo.team.askedTicket(s)) }
+                        .buttonStyle(.primary)
+                        .help("Open the Land screen: the ticket’s files, tests and checks, then Approve there")
+                } else {
+                    Button { Task { await answer(approve: true) } } label: {
+                        HStack(spacing: 5) {
+                            if busy { ProgressView().controlSize(.mini).tint(.white) }
+                            Text("Approve")
+                        }
                     }
+                    .buttonStyle(.primary).disabled(busy || !canApprove)
+                    .help(approveHelp)
                 }
-                .buttonStyle(.primary).disabled(busy || !showing)
-                .help(showing ? "Choose “1. Yes” (this once) in \(s.displayName)’s prompt" : "No approval prompt on screen")
                 Button("Deny") { Task { await answer(approve: false) } }
-                    .buttonStyle(.ghost).disabled(busy || !showing)
-                    .help("Choose “No” in \(s.displayName)’s prompt")
+                    .buttonStyle(.ghost).disabled(busy || !showing || stale)
+                    .help(stale ? "Already answered; waiting for the prompt to change" : "Choose “No” in \(s.displayName)’s prompt")
                 Button("Tell it…") { telling = true }
                     .buttonStyle(.ghost).disabled(busy || s.isHuman)
                     .help(showing ? "Deny, then tell \(s.displayName) what to do instead" : "Message \(s.displayName)")
@@ -49,6 +79,7 @@ struct AnswerBar<Trailing: View>: View {
             }
         }
         .task(id: "\(s.id)|\(s.status.isWaiting)") { await poll() }
+        .onChange(of: prompt?.digest) { expanded = false }
         .sheet(isPresented: $telling) {
             TellItSheet(repo: repo, s: s, prompt: showing ? prompt : nil) { text in
                 outcome = (true, text)
@@ -64,17 +95,48 @@ struct AnswerBar<Trailing: View>: View {
                     Text(p.question ?? "Do you want to proceed?").font(Theme.caption).foregroundStyle(Theme.textSecondary)
                     VStack(alignment: .leading, spacing: 2) {
                         if let t = p.title, !t.isEmpty { Text(t).font(Theme.micro).foregroundStyle(Theme.textTertiary) }
-                        ForEach(Array((p.detail ?? []).prefix(8).enumerated()), id: \.offset) { _, l in
+                        if detail.isEmpty {
+                            Text("No command is shown on screen.").font(Theme.caption).foregroundStyle(Theme.danger)
+                        }
+                        ForEach(Array(detail.prefix(expanded ? detail.count : Self.shownLines).enumerated()), id: \.offset) { _, l in
                             Text(l).font(Theme.mono).textSelection(.enabled)
+                        }
+                        if hidden > 0 {
+                            Button(expanded ? "Show fewer lines" : "Show \(hidden) more line\(hidden == 1 ? "" : "s")") { expanded.toggle() }
+                                .buttonStyle(.plain).font(Theme.caption.weight(.medium)).foregroundStyle(Theme.accentText)
                         }
                     }
                     .padding(Space.s).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.surface2, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                    if p.complete == false {
+                        Text("Can’t read the whole prompt (\(p.problem ?? "cut off")). Answer it in the terminal.")
+                            .font(Theme.caption).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             } else {
-                Text(p.oneLine).font(Theme.monoSmall).foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1).truncationMode(.tail)
-                    .help(([p.question ?? ""] + (p.title.map { [$0] } ?? []) + (p.detail ?? [])).joined(separator: "\n"))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(p.oneLine.isEmpty ? (p.question ?? "") : p.oneLine).font(Theme.monoSmall).foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1).truncationMode(.tail)
+                    if hidden > 0 || p.complete == false || detail.isEmpty {
+                        HStack(spacing: 6) {
+                            if p.complete == false {
+                                Text("can’t read it whole: open the terminal").foregroundStyle(Theme.danger)
+                            } else if detail.isEmpty {
+                                Text("no command shown: open the terminal").foregroundStyle(Theme.danger)
+                            } else {
+                                Button(expanded ? "hide" : "+\(hidden) more line\(hidden == 1 ? "" : "s")") { expanded.toggle() }
+                                    .buttonStyle(.plain).foregroundStyle(Theme.accentText)
+                            }
+                        }
+                        .font(Theme.caption)
+                    }
+                    if expanded {
+                        ForEach(Array(detail.enumerated()), id: \.offset) { _, l in
+                            Text(l).font(Theme.monoSmall).textSelection(.enabled).lineLimit(nil)
+                        }
+                    }
+                }
+                .help(([p.question ?? ""] + (p.title.map { [$0] } ?? []) + detail).joined(separator: "\n"))
             }
         } else if prompt != nil {
             Text(s.runtime == "codex" ? "Codex prompt: answer it in the terminal" : "No approval prompt on screen")
@@ -96,18 +158,21 @@ struct AnswerBar<Trailing: View>: View {
         guard !busy else { return }
         let r = await repo.peek(.answerShow(s.name))
         prompt = AnswerResult.from(r) ?? AnswerResult(refused: r.err.trimmed)
+        if answeredDigest != nil, answeredDigest != prompt?.digest { answeredDigest = nil }
     }
 
     func answer(approve: Bool) async {
-        guard let p = prompt, p.ok else { return }
+        guard let p = prompt, p.ok, !stale else { return }
+        if approve, !canApprove { return }
         busy = true
-        let r = await repo.run(.answer(s.name, approve: approve, expect: p.summary), reportErrors: false)
+        let r = await repo.run(.answer(s.name, approve: approve, digest: p.digest), reportErrors: false)
         busy = false
         let res = AnswerResult.from(r)
         if let res, res.ok {
             outcome = (true, approve ? "✓ Approved: \(p.summary ?? "")" : "✓ Denied. Tell it what to do instead with Tell it….")
-        } else if let res, res.sent != nil {
-            outcome = (false, "Sent \(res.sent!), but the prompt still shows. Open the terminal.")
+        } else if let res, let sent = res.sent {
+            answeredDigest = p.digest
+            outcome = (false, "Sent \(sent), but the prompt still shows. Open the terminal; the buttons come back when the prompt changes.")
         } else {
             outcome = (false, res?.refused ?? (r.err.isEmpty ? r.out : r.err).trimmed)
         }
@@ -154,11 +219,14 @@ struct TellItSheet: View {
 
     func send() async {
         if let p = prompt {
-            let r = await repo.run(.answer(s.name, approve: false, expect: p.summary), reportErrors: false)
+            let r = await repo.run(.answer(s.name, approve: false, digest: p.digest), reportErrors: false)
             let res = AnswerResult.from(r)
             // Refused because the prompt is already gone is fine: the agent no longer waits on it.
             if res?.ok != true, !(res?.refused ?? "").contains("not showing an approval prompt") {
-                error = res?.refused ?? "couldn’t deny the prompt"
+                let why = res?.refused ?? (r.err.isEmpty ? r.out : r.err).trimmingCharacters(in: .whitespacesAndNewlines)
+                error = res?.sent != nil
+                    ? "Sent “No”, but the prompt still shows: open the terminal. Your text is kept."
+                    : "Couldn’t deny the prompt: \(why.isEmpty ? "no reason given" : why). Your text is kept."
                 return
             }
             try? await Task.sleep(for: .milliseconds(600))  // let Claude Code return to its input box

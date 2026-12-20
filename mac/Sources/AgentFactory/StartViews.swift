@@ -10,6 +10,17 @@ struct StartSessionView: View {
     @Local private var stage: String?
 
     var inferred: String { repo.snap.roles.inferRole(o.name) }
+    /// Why the name can't be used, or nil. The same rule as `af agent start` (check_name): the name
+    /// becomes a folder, a branch, file names and tmux fields.
+    var nameProblem: String? {
+        guard !o.name.isEmpty else { return nil }
+        if ["dashboard", "needs-me", "human"].contains(o.name) { return "“\(o.name)” is reserved." }
+        if o.name.count > 40 { return "At most 40 characters." }
+        if !o.name.matches("^[a-z0-9][a-z0-9-]*$") {
+            return "Use lowercase letters, digits and dashes, starting with a letter or digit (e.g. eng-cart)."
+        }
+        return nil
+    }
     var role: String { inferred.isEmpty ? explicitRole : inferred }
     var running: Bool { repo.pane(for: o.name).map { !$0.dead } ?? false }
     var codexPath: String? { LoginEnvironment.which("codex", env: repo.env) }
@@ -25,7 +36,8 @@ struct StartSessionView: View {
                 ScreenHeader(title: "Start session", subtitle: "Runs agent start in the team’s tmux") { EmptyView() }
                 Form {
                     TextField("Name", text: $o.name, prompt: Text("lead-web, eng-cart, qa …"))
-                    if !o.name.isEmpty {
+                    if let nameProblem { Text(nameProblem).font(Theme.small).foregroundStyle(.orange) }
+                    if !o.name.isEmpty, nameProblem == nil {
                         if inferred.isEmpty {
                             Picker("Role", selection: $explicitRole) {
                                 Text("pick a role").tag("")
@@ -90,7 +102,7 @@ struct StartSessionView: View {
                 HStack {
                     Spacer()
                     RunButton(title: "Start in tmux", prominent: true) { await start() }
-                        .disabled(o.name.isEmpty || role.isEmpty || running || o.prompt.count > 2000)
+                        .disabled(o.name.isEmpty || nameProblem != nil || role.isEmpty || running || o.prompt.count > 2000)
                 }
             }
             .padding(18).frame(maxWidth: 720, alignment: .leading)
@@ -223,12 +235,22 @@ struct SettingsView: View {
                 Section("General") {
                     Toggle("Show menu bar icon", isOn: $prefs.showMenuBar)
                     Toggle("Show Overview, Teams and Assign in the sidebar", isOn: $prefs.classicScreens)
-                    Stepper("Terminal font size: \(Int(prefs.terminalFontSize))", value: $prefs.terminalFontSize, in: 9...20)
-                    Stepper("Type returns to Watch after \(prefs.typeAutoReturnMinutes) min", value: $prefs.typeAutoReturnMinutes, in: 1...60)
+                    LabeledContent("Terminal font size") {
+                        Stepper("\(Int(prefs.terminalFontSize)) pt", value: $prefs.terminalFontSize, in: 9...20)
+                    }
+                    LabeledContent("Type returns to Watch after") {
+                        Stepper("\(prefs.typeAutoReturnMinutes) min", value: $prefs.typeAutoReturnMinutes, in: 1...60)
+                    }
                 }
-            }.tabItem { Text("App") }.padding()
+            }.formStyle(.grouped).tabItem { Text("App") }.padding()
 
             Form {
+                if app.repo == nil {
+                    Section {
+                        Text("No repo is open. Open one to see its settings.").foregroundStyle(.secondary)
+                        Button("Open Repo…") { OpenRepo.run(app) }
+                    }
+                }
                 if let r = app.repo {
                     Section("Away threshold (agentops/away-minutes, this Mac only, shared with the CLI)") {
                         Stepper("\(plural(away, "minute")) before a wait turns into “needs you”", value: $away, in: 1...240)

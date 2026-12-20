@@ -418,7 +418,7 @@ struct CommandText: View {
             Text(text).font(Theme.mono).textSelection(.enabled)
             Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) } label: {
                 Image(systemName: "doc.on.doc")
-            }.buttonStyle(.icon).help("Copy")
+            }.buttonStyle(.icon).help("Copy").accessibilityLabel("Copy")
         }
         .padding(.leading, Space.s).padding(.vertical, 2)
         .background(Theme.surface2, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))

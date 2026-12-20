@@ -54,9 +54,15 @@ struct BoardView: View {
                 EmptyCard(title: "The board is empty.", message: "Tickets will be \(repo.snap.config.ticketPrefix)-001, -002 …",
                           action: ("New ticket", { app.newTicketSheet = true }))
             } else {
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: Space.m) {
-                        ForEach(Self.columns, id: \.self) { col in column(col) }
+                // Columns share the width so In review and Done fit a 1440-point window; below 190
+                // points each they scroll.
+                GeometryReader { geo in
+                    let w = max(190, (geo.size.width - Space.m * CGFloat(Self.columns.count - 1)) / CGFloat(Self.columns.count))
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .top, spacing: Space.m) {
+                            ForEach(Self.columns, id: \.self) { col in column(col, width: w) }
+                        }
+                        .frame(minHeight: geo.size.height, alignment: .top)
                     }
                 }
             }
@@ -68,7 +74,7 @@ struct BoardView: View {
         } message: { t in Text("Why won’t \(t.key) be fixed?") }
     }
 
-    func column(_ col: String) -> some View {
+    func column(_ col: String, width: CGFloat = 256) -> some View {
         let all = tickets.filter { $0.status == col }.sorted { $0.updated > $1.updated }
         let shown = col == "done" ? Array(all.prefix(5)) : all
         let allowed = dragging.map { Ticket.canMove(from: $0.status, to: col) || $0.status == col } ?? true
@@ -90,7 +96,7 @@ struct BoardView: View {
             Spacer(minLength: 40)
         }
         .padding(Space.s)
-        .frame(width: 256)
+        .frame(width: width)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.surface1.opacity(0.5), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         .opacity(allowed ? 1 : 0.4)
@@ -399,7 +405,7 @@ struct TicketFields: View {
                         if r.ok { linkOther = "" }
                     }.disabled(linkOther.isEmpty)
                 }
-                Text("Title, type, priority, epic, component and description are read-only: bin/ticket has no command to change them.")
+                Text("Title, type, priority, epic, component and description are read-only: af ticket has no command to change them.")
                     .font(Theme.small).foregroundStyle(.tertiary)
             }
         }

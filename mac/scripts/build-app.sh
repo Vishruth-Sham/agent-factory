@@ -31,6 +31,7 @@ mkdir -p "$APP/Contents/Resources/agent-factory"
 cp ../install.py "$APP/Contents/Resources/agent-factory/install.py"
 rsync -a --exclude __pycache__ --exclude '*.pyc' --exclude .DS_Store ../harness "$APP/Contents/Resources/agent-factory/"
 VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
+SHORT_VERSION="$(cat ../harness/VERSION)"  # the app reports the harness version it ships
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -41,7 +42,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>AgentFactory</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleShortVersionString</key><string>$SHORT_VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

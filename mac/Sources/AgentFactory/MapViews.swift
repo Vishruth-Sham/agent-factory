@@ -165,17 +165,17 @@ struct MapView: View {
     func zoomPill(_ size: CGSize) -> some View {
         HStack(spacing: 0) {
             Button { withAnimation(.smooth(duration: 0.25)) { zoom = clamp(zoom - 0.1) } } label: { Image(systemName: "minus") }
-                .buttonStyle(.icon).help("Zoom out")
+                .buttonStyle(.icon).help("Zoom out").accessibilityLabel("Zoom out")
             Button { withAnimation(.smooth(duration: 0.25)) { zoom = 1 } } label: {
                 Text("\(Int((zoom * 100).rounded()))%").font(Theme.label).monospacedDigit().frame(width: 40)
             }.buttonStyle(.plain).help("Actual size")
             Button { withAnimation(.smooth(duration: 0.25)) { zoom = clamp(zoom + 0.1) } } label: { Image(systemName: "plus") }
-                .buttonStyle(.icon).help("Zoom in")
+                .buttonStyle(.icon).help("Zoom in").accessibilityLabel("Zoom in")
             Rectangle().fill(Theme.border).frame(width: 1, height: 16).padding(.horizontal, 2)
             Button { withAnimation(.smooth(duration: 0.45)) { fit(size) } } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                .buttonStyle(.icon).help("Fit the whole team")
+                .buttonStyle(.icon).help("Fit the whole team").accessibilityLabel("Fit the whole team")
             Button { withAnimation(.smooth(duration: 0.45)) { moved = [:]; save() } } label: { Image(systemName: "rectangle.3.group") }
-                .buttonStyle(.icon).help("Tidy up: put every card back in its place")
+                .buttonStyle(.icon).help("Tidy up: put every card back in its place").accessibilityLabel("Tidy up: put every card back in its place")
         }
         .padding(2)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -342,14 +342,16 @@ struct AgentCard: View {
                     }
                 }
             }
-            if !compact && (!s.isLead || waiting) { tailView }
+            // While waiting, the AnswerBar below shows the command asked about (the tail would show the
+            // prompt's options and key hints instead).
+            if !compact && !s.isLead && !waiting { tailView }
             if waiting {
                 AnswerBar(repo: repo, s: s) {
                     if s.isLead {
                         if repo.team.isLandAsk(s) {
-                            Button { review() } label: { Image(systemName: "checklist") }.buttonStyle(.icon).help("Review the landing")
+                            Button { review() } label: { Image(systemName: "checklist") }.buttonStyle(.icon).help("Review the landing").accessibilityLabel("Review the landing")
                         }
-                        Button { app.openTerminal(s.id) } label: { Image(systemName: "terminal") }.buttonStyle(.icon).help("Open terminal")
+                        Button { app.openTerminal(s.id) } label: { Image(systemName: "terminal") }.buttonStyle(.icon).help("Open terminal").accessibilityLabel("Open terminal")
                     }
                 }
             }

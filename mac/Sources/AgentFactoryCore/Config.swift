@@ -31,7 +31,20 @@ public struct HarnessConfig: Equatable, Sendable {
     public var protectedGlobs: [String] { self["protected"].split(separator: " ").map(String.init) }
 
     /// The tmux session of this repo's team (`tmux_session()`; the env override is the app's own concern).
-    public var tmuxSession: String { let s = self["tmux_session"]; return s.isEmpty ? "agents" : s }
+    public var tmuxSession: String { tmuxSession(env: [:]) }
+
+    /// The team's tmux session, exactly as the CLI computes it (agentops_common.tmux_session):
+    /// AGENTOPS_TMUX_SESSION, else tmux_session, else `agents`; any character but letters, digits,
+    /// `_` and `-` becomes `-` (tmux reads `.` and `:` as separators).
+    public func tmuxSession(env: [String: String]) -> String {
+        let raw = (env["AGENTOPS_TMUX_SESSION"].flatMap { $0.isEmpty ? nil : $0 } ?? self["tmux_session"])
+            .trimmingCharacters(in: .whitespaces)
+        let name = raw.isEmpty ? "agents" : raw
+        let cleaned = String(name.unicodeScalars.map { c -> Character in
+            (CharacterSet.alphanumerics.contains(c) && c.isASCII) || c == "_" || c == "-" ? Character(c) : "-"
+        })
+        return cleaned.isEmpty ? "agents" : cleaned
+    }
 
     /// Port of `is_protected`.
     public func isProtected(_ path: String) -> Bool {

@@ -4,8 +4,9 @@ import SwiftTerm
 import SwiftUI
 
 /// One live view onto the team's tmux: a private view session grouped with the team session, attached
-/// in SwiftTerm. Watch attaches read-only; Type re-attaches without -f read-only on the same window.
-/// Switching agents re-runs select-window on the same view session, so it is instant.
+/// in SwiftTerm. The client is never tmux-read-only (on tmux 3.8 that blocks every send-keys to the
+/// server, including Approve and af msg); Watch drops keystrokes, pastes and mouse input in the app,
+/// Type passes them through. Switching agents re-runs select-window on the same view session.
 @MainActor @Observable
 final class TerminalSlot {
     enum Mode { case watch, type }
@@ -33,10 +34,16 @@ final class TerminalSlot {
         view.processDelegate = delegate
         delegate.onExit = { [weak self] in Task { @MainActor in self?.running = false } }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            if let self, self.mode == .type, e.window === self.view.window, e.window?.firstResponder === self.view {
+            guard let self, e.window === self.view.window, e.window?.firstResponder === self.view else { return e }
+            if self.mode == .type {
                 self.lastKey = Date()
+                return e
             }
-            return e
+            // Watch: the terminal shows the agent but takes no input. ⌘-shortcuts other than paste
+            // still reach the app's menus.
+            let cmd = e.modifierFlags.contains(.command)
+            if cmd, e.charactersIgnoringModifiers?.lowercased() != "v" { return e }
+            return nil
         }
         autoReturn = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -66,9 +73,11 @@ final class TerminalSlot {
         guard m != mode else { return }
         mode = m
         lastKey = Date()
-        guard let repo, let tmux = repo.tmux, let agent, let pane = repo.pane(for: agent) else { return }
-        stop()
-        start(tmux: tmux, windowId: pane.windowId, env: repo.env)
+        view.allowMouseReporting = m == .type
+        if !running, let repo, let tmux = repo.tmux, let agent, let pane = repo.pane(for: agent) {
+            start(tmux: tmux, windowId: pane.windowId, env: repo.env)
+        }
+        if m == .watch, view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
         if m == .type {
             // after the new client attaches, so typing goes to the terminal at once
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
@@ -87,7 +96,8 @@ final class TerminalSlot {
         var e = env
         e["TERM"] = "xterm-256color"
         e.removeValue(forKey: "TMUX")
-        view.startProcess(executable: tmux.tmux, args: tmux.viewCommand(viewName: name, windowId: windowId, readOnly: mode == .watch),
+        view.allowMouseReporting = mode == .type
+        view.startProcess(executable: tmux.tmux, args: tmux.viewCommand(viewName: name, windowId: windowId),
                           environment: e.map { "\($0.key)=\($0.value)" })
         running = true
     }
@@ -223,20 +233,21 @@ struct TerminalPaneView: View {
                     }
                     .buttonStyle(.icon).foregroundStyle(slot.mode == .type ? Theme.accentText : Theme.textSecondary)
                     .help(slot.mode == .type ? "Typing: click to go back to watching (⌘⌥E)" : "Type into this agent (⌘⌥E)")
+                    .accessibilityLabel(slot.mode == .type ? "Stop typing" : "Type into this agent")
                     .keyboardShortcut("e", modifiers: [.command, .option])
                 }
                 Button { app.composeTo = ComposeTarget(to: s.name, ticket: s.ticket) } label: { Image(systemName: "bubble.left") }
-                    .buttonStyle(.icon).disabled(!repo.snap.hasMsg || s.isHuman).help("Message \(s.displayName)")
-                if let popOut { Button { popOut() } label: { Image(systemName: "arrow.up.forward.square") }.buttonStyle(.icon).help("Pop out") }
+                    .buttonStyle(.icon).disabled(!repo.snap.hasMsg || s.isHuman).help("Message \(s.displayName)").accessibilityLabel("Message \(s.displayName)")
+                if let popOut { Button { popOut() } label: { Image(systemName: "arrow.up.forward.square") }.buttonStyle(.icon).help("Pop out").accessibilityLabel("Pop out") }
                 Menu {
                     Button("History") { showHistory = true }.disabled(repo.pane(for: s.name) == nil)
                     Button("Open in iTerm") { Task { await repo.run(.agentOpen()) } }
                     Button("Session details") { app.openSession(s.id) }
                     if s.status == .crashed || s.status == .ended { Button("Resume") { Task { await repo.run(.agentResume(s.name)) } } }
                 } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.button).buttonStyle(.icon).menuIndicator(.hidden).fixedSize()
+                .menuStyle(.button).buttonStyle(.icon).menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
                 Button { withAnimation(.snappy(duration: 0.28)) { app.rightPane = .none } } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.icon).help("Close")
+                    .buttonStyle(.icon).help("Close").accessibilityLabel("Close")
             }
             .padding(.horizontal, Space.m).frame(height: 40)
             .background(Theme.surface1)
@@ -249,7 +260,7 @@ struct TerminalPaneView: View {
             if s.isHuman {
                 EmptyCard(title: "This session isn’t in the team’s tmux", message: "It was started by hand. Its log is under Sessions.")
             } else if !repo.tmuxRunning {
-                EmptyCard(title: "tmux isn’t running.", message: "The team’s tmux session \(repo.snap.config.tmuxSession) is not up.",
+                EmptyCard(title: "tmux isn’t running.", message: "The team’s tmux session \(repo.tmuxSession) is not up.",
                           action: ("Bring team up", { Task { await repo.run(.agentUp()) } }))
             } else if let p = repo.pane(for: s.name) {
                 if p.dead {

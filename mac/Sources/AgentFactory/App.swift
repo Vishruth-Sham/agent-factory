@@ -42,6 +42,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     // Quitting the app never stops agents: the team keeps running in tmux.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Opens the main window; set from the Commands, which can reach SwiftUI's openWindow.
+    @MainActor static var openMain: (() -> Void)?
+    @MainActor static func registerOpenMain(_ f: @escaping () -> Void) { if openMain == nil { openMain = f } }
+
+    /// Opening the app again (Dock, Finder, `open -a`) with every window closed brings the main
+    /// window back. Without this the app kept running in the menu bar and showed nothing.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { MainActor.assumeIsolated { showMain() } }
+        return true
+    }
+
+    @MainActor private func showMain() {
+        if let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            Self.openMain?()
+        }
+    }
 }
 
 struct AppCommands: Commands {
@@ -49,13 +68,15 @@ struct AppCommands: Commands {
     @Environment(\.openWindow) var openWindow
 
     var body: some Commands {
+        let _ = AppDelegate.registerOpenMain { openWindow(id: "main") }
         CommandGroup(after: .newItem) {
             Button("Open Repo…") { OpenRepo.run(app) }.keyboardShortcut("o")
             Button("New Ticket") { app.newTicketSheet = true }.keyboardShortcut("n")
             Button("Start Session") { app.open(.start) }.keyboardShortcut("n", modifiers: [.command, .shift])
         }
         CommandMenu("Go") {
-            ForEach(Array(Screen.allCases.enumerated()), id: \.element) { i, s in
+            // Only the screens the sidebar shows (Overview, Teams and Assign need the classic setting).
+            ForEach(Array((Screen.nav(classic: app.prefs.classicScreens) + [.start]).enumerated()), id: \.element) { i, s in
                 // ⌘1…⌘9 for the first nine; a tenth screen gets none ("10" is not one key and traps in Character)
                 if i < 9 {
                     Button(s.rawValue) { app.open(s) }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
@@ -78,9 +99,7 @@ struct AppCommands: Commands {
             Button("Open Terminal in New Window") { if let s = app.selectedSession, let r = app.repo { openWindow(id: "terminal", value: PopKey(repo: r.root.path, session: s).raw) } }
                 .disabled(app.selectedSession == nil)
         }
-        CommandGroup(after: .windowArrangement) {
-            Button("Activity") { openWindow(id: "activity") }
-        }
+        // The Activity window's own scene already lists it in the Window menu (⇧⌘0).
     }
 }
 

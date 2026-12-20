@@ -90,7 +90,7 @@ struct SessionFacts: View {
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
             GridRow { label("role"); Text(s.role) ; label("lead"); Text(s.lead.isEmpty ? "—" : s.lead) }
             GridRow { label("model"); Text([live ?? s.model, s.effort].filter { !$0.isEmpty }.joined(separator: "·")); label("ticket"); Text(s.ticket.isEmpty ? "—" : s.ticket) }
-            GridRow { label("tmux"); Text(s.isHuman ? "—" : "\(repo.snap.config.tmuxSession):\(s.name)").font(Theme.mono); label("since"); Text(fmtAge(s.sinceMinutes)) }
+            GridRow { label("tmux"); Text(s.isHuman ? "—" : "\(repo.tmuxSession):\(s.name)").font(Theme.mono); label("since"); Text(fmtAge(s.sinceMinutes)) }
             GridRow { label("last"); Text(s.lastAction).lineLimit(2).gridCellColumns(3) }
         }.font(Theme.small)
     }

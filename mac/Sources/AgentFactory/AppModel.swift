@@ -80,7 +80,9 @@ final class AppModel {
         else if let t = tmuxPath, let v = TmuxBridge(tmux: t, session: "agents", env: env).version(), (v.major, v.minor) < (3, 2) {
             startupProblem = "tmux-old"
         }
-        if startupProblem == nil { installHarness() }
+        // Decision: install in the background. Rejected: running the installer inside init, on the
+        // main thread, before the first window could draw.
+        if startupProblem == nil { Task { await self.installHarnessInBackground() } }
         notifier.app = self
         var paths = prefs.repoPaths
         if let extra = ProcessInfo.processInfo.environment["AFAPP_REPO"] { paths.insert(extra, at: 0) }
@@ -89,6 +91,24 @@ final class AppModel {
     }
 
     var repo: RepoModel? { repos.first { $0.id == selectedRepoID } ?? repos.first }
+
+    func installHarnessInBackground() async {
+        let env = self.env
+        guard let python = LoginEnvironment.which("python3", env: env) else { return }
+        guard let installer = Harness.installer(env: env) else {
+            if !Harness.isInstalled(env: env) {
+                harnessError = "This copy of the app has no agent-factory inside it (build it with mac/scripts/build-app.sh, or set AFAPP_HARNESS to an agent-factory checkout)."
+                startupProblem = "harness"
+            }
+            return
+        }
+        let r = await Task.detached { Harness.install(installer: installer, python: python, env: env) }.value
+        if !r.ok {
+            harnessError = (r.err.isEmpty ? r.out : r.err).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !Harness.isInstalled(env: env) { startupProblem = "harness" }
+        }
+        for repo in repos { repo.reload() }
+    }
 
     /// Installs or updates agent-factory's code in ~/.agent-factory from the copy inside the app.
     /// Nothing of it goes into any repo.

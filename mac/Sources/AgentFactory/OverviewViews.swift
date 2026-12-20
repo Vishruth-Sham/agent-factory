@@ -129,7 +129,7 @@ struct SidebarFooter: View {
                 Button("Start") { Task { await repo.run(.agentUp()) } }.buttonStyle(.plain).font(Theme.caption.weight(.medium)).foregroundStyle(Theme.accentText)
             }
             Spacer()
-            SettingsLink { Image(systemName: "gearshape") }.buttonStyle(.icon).help("Settings (⌘,)")
+            SettingsLink { Image(systemName: "gearshape") }.buttonStyle(.icon).help("Settings (⌘,)").accessibilityLabel("Settings (⌘,)")
         }
         .padding(.horizontal, Space.m).padding(.vertical, Space.s)
         .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }

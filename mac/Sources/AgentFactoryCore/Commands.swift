@@ -2,12 +2,15 @@ import Foundation
 
 /// The user's login-shell environment, captured once at launch: a GUI app inherits neither
 /// /opt/homebrew/bin nor the variables agents rely on (SSH_AUTH_SOCK, API keys, CODEX_HOME).
-/// AGENT_*, AGENTOPS_*, TMUX and TMUX_PANE are removed so the scripts always record the actor as
-/// `human`, even if the app was opened from an agent's shell.
+/// AGENT_*, AGENTOPS_* (but AGENTOPS_TMUX_SESSION, which the CLI honours too), TMUX and TMUX_PANE
+/// are removed so the scripts always record the actor as `human`, even if the app was opened from an
+/// agent's shell.
 public enum LoginEnvironment {
-    public static func capture() -> [String: String] {
+    public static func capture(timeout: TimeInterval = 4) -> [String: String] {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let r = runProcess(shell, ["-l", "-i", "-c", "env -0"], timeout: 10)
+        // A slow shell profile must not freeze the launch for long: after `timeout` the app goes on
+        // with its own environment and the usual tool folders on PATH.
+        let r = runProcess(shell, ["-l", "-i", "-c", "env -0"], timeout: timeout)
         var env: [String: String] = [:]
         if r.ok {
             for item in r.out.split(separator: "\0") {
@@ -21,7 +24,8 @@ public enum LoginEnvironment {
 
     public static func clean(_ input: [String: String]) -> [String: String] {
         var env = input
-        for k in env.keys where k.hasPrefix("AGENT_") || k.hasPrefix("AGENTOPS_") || k == "TMUX" || k == "TMUX_PANE" {
+        for k in env.keys where k.hasPrefix("AGENT_") || (k.hasPrefix("AGENTOPS_") && k != "AGENTOPS_TMUX_SESSION")
+            || k == "TMUX" || k == "TMUX_PANE" || k == "AF_HUMAN_TOKEN" {
             env.removeValue(forKey: k)
         }
         let path = env["PATH"] ?? ""
@@ -117,9 +121,10 @@ public struct HarnessCommand: Equatable, Sendable, Identifiable {
     }
     /// `af answer <name> --show --json`: the approval prompt the agent shows right now; sends nothing.
     public static func answerShow(_ name: String) -> HarnessCommand { HarnessCommand("answer", [name, "--show", "--json"]) }
-    /// `af answer <name> approve|deny --expect <what the user saw> --json`.
-    public static func answer(_ name: String, approve: Bool, expect: String?) -> HarnessCommand {
-        HarnessCommand("answer", [name, approve ? "approve" : "deny"] + (expect.map { ["--expect", $0] } ?? []) + ["--json"])
+    /// `af answer <name> approve|deny --expect-digest <digest of the whole prompt the user saw> --json`.
+    /// The digest covers every line, so a prompt that changed below its first line is refused.
+    public static func answer(_ name: String, approve: Bool, digest: String?) -> HarnessCommand {
+        HarnessCommand("answer", [name, approve ? "approve" : "deny"] + (digest.map { ["--expect-digest", $0] } ?? []) + ["--json"])
     }
     public static func noteAdd(_ text: String, ticket: String? = nil) -> HarnessCommand {
         HarnessCommand("note", ["add", "--file", "-"] + (ticket.flatMap { $0.isEmpty ? nil : ["--ticket", $0] } ?? []), stdin: text)
@@ -151,6 +156,17 @@ public struct AnswerResult: Decodable, Equatable, Sendable {
     public var chose: String?
     public var answer: String?
     public var cleared: Bool?
+    /// Fingerprint of the whole prompt (pass back as --expect-digest).
+    public var digest: String?
+    /// False when the prompt can't be read whole (top off screen, a dashed line inside the command):
+    /// Approve is refused; open the terminal.
+    public var complete: Bool?
+    public var problem: String?
+    /// The command the shell guard recorded when it asked (land, ticket close), if any.
+    public var asked_command: String?
+
+    /// Approve is offered only for a prompt read whole that shows what it asks about.
+    public var approvable: Bool { ok && complete != false && !(detail ?? []).isEmpty }
 
     public init(refused: String) { ok = false; self.refused = refused }
 
