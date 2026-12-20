@@ -113,13 +113,13 @@ class SplitRegistry(unittest.TestCase):
             local = (repo / "agentops" / "sessions.local.tsv").read_text()
             self.assertIn("/Users/me/.claude/projects/x/s-1.jsonl", local)
             rows = c.read_registry()
-            self.assertEqual(rows[0]["cwd"], str((repo / ".worktrees" / "eng-a").resolve()))
+            self.assertEqual(Path(rows[0]["cwd"]).resolve(), (repo / ".worktrees" / "eng-a").resolve())
             self.assertEqual(rows[0]["transcript_path"], "/Users/me/.claude/projects/x/s-1.jsonl")
             self.assertEqual(rows[1]["cwd"], str(repo))
             # a fresh clone (no local file) still knows who ran where, relative to the repo
             (repo / "agentops" / "sessions.local.tsv").unlink()
             rows = c.read_registry()
-            self.assertEqual(rows[0]["cwd"], str((repo / ".worktrees" / "eng-a").resolve()))
+            self.assertEqual(Path(rows[0]["cwd"]).resolve(), (repo / ".worktrees" / "eng-a").resolve())
             self.assertEqual(rows[0]["transcript_path"], "")
 
 
