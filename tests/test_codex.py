@@ -283,6 +283,28 @@ class Messages(Project):
         queued.assert_called_once()
         self.assertTrue(pane.call_count <= 1)
 
+    def test_a_prompt_on_screen_queues_even_when_the_state_says_working(self):
+        msg = load("msg")
+        prompt = (Path(__file__).resolve().parent / "fixtures" / "claude-prompts" / "prompt-bash.txt").read_text()
+        for shown, typed_expected in ((prompt, False), ("─" * 20 + "\n❯ half a draft\n" + "─" * 20 + "\n", False),
+                                      ("─" * 20 + "\n❯ \n" + "─" * 20 + "\n", True)):
+            def fake(*args, stdin=None, shown=shown):
+                if args[0] == "capture-pane":
+                    return subprocess.CompletedProcess(args, 0, shown, "")
+                return subprocess.CompletedProcess(args, 0, "", "")
+            with mock.patch.object(msg, "waiting_on_human", return_value=False), \
+                 mock.patch.object(msg, "live_pane", return_value="%1"), \
+                 mock.patch.object(msg, "tmux", side_effect=fake), \
+                 mock.patch.object(msg, "type_into", return_value="") as typed, \
+                 mock.patch.object(msg.c, "session_repo_problem", return_value=""), \
+                 mock.patch.object(msg, "known", return_value={"eng-3": {}}), \
+                 mock.patch.object(msg.c, "inbox_put") as queued, mock.patch.object(msg.c, "log_message"), \
+                 mock.patch.object(sys, "argv", ["msg", "eng-3", "hi"]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                msg.main()
+            self.assertEqual(typed.called, typed_expected, shown[:40])
+            self.assertEqual(queued.called, not typed_expected)
+
     def test_the_sender_header_round_trips(self):
         text = common.message_text("lead-web", "go", "AF-7")
         m = common.MESSAGE_HEAD.match(text)

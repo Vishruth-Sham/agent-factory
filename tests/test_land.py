@@ -23,8 +23,9 @@ TICKET = {"key": "AF-1", "assignee": "eng-x", "status": "in-review", "title": "D
 
 class FakeShell:
     def __init__(self, merged=False, merge_works=True, merge_exit=0, result=RESULT, ticket_exit=0,
-                 files="src/a.py\n"):
+                 files="src/a.py\n", land_merged=True, ahead=""):
         self.calls, self.files = [], files
+        self.land_merged, self.ahead = land_merged, ahead
         self.merged, self.merge_works, self.merge_exit = merged, merge_works, merge_exit
         self.result, self.ticket_exit = result, ticket_exit
 
@@ -36,6 +37,10 @@ class FakeShell:
             out = self.result
         elif text.startswith("git diff"):
             out = self.files
+        elif text.startswith("git log --merges"):
+            out = f"m1 base1 {SHA}\tMerge AF-1: Do it\n" if self.land_merged else ""
+        elif text.startswith("git log"):
+            out = self.ahead
         elif "--abbrev-ref" in text:
             out = "main\n"
         elif text.startswith("git merge-base") and text.endswith(f"{SHA} origin/main"):
@@ -143,6 +148,52 @@ class Land(unittest.TestCase):
     def test_red_after_merge_is_loud(self):
         with self.assertRaisesRegex(land.Stop, "MERGED, but"):
             run(FakeShell(ticket_exit=1))
+
+    def test_the_tickets_verify_must_match_the_handoff(self):
+        sh = FakeShell()
+        with self.assertRaisesRegex(land.Stop, "not the ticket's verify"):
+            run(sh, ticket={**TICKET, "verify": "python -m pytest tests/unit"})
+        self.assertFalse(sh.ran("af verify"))
+        self.assertIn("Merged", run(FakeShell(), ticket={**TICKET, "verify": "python -m pytest -v"}))
+        self.assertIn("Merged", run(FakeShell(), ticket={
+            **TICKET, "verify": "af verify --name AF-1 --at abc -- python -m pytest -v"}))
+
+    def test_zero_tests_is_not_a_pass(self):
+        zero = "VERIFY RESULT: executed=0 passed=0 failed=0 skipped=0 exit=0"
+        with self.assertRaisesRegex(land.Stop, "no tests"):
+            run(FakeShell(result=zero), handoff=HANDOFF.replace(RESULT, zero))
+
+    def test_a_commit_pushed_to_main_without_land_is_not_closed(self):
+        sh = FakeShell(merged=True, land_merged=False)
+        with self.assertRaisesRegex(land.Stop, "not through a land"):
+            run(sh)
+        self.assertFalse(sh.ran("af ticket"))
+
+    def test_already_merged_still_checks_ownership(self):
+        with self.assertRaisesRegex(land.Stop, "does not own"):
+            run(FakeShell(merged=True), owns=lambda who, f: False)
+
+    def test_local_main_ahead_with_code_is_not_pushed(self):
+        sh = FakeShell(ahead="c1\n", files="src/a.py\n")
+        with self.assertRaisesRegex(land.Stop, "not records"):
+            run(sh)
+        self.assertFalse(sh.ran("git push"))
+
+    def test_settings_come_from_the_committed_main(self):
+        calls = []
+
+        def sh(cmd, check=True):
+            calls.append(cmd)
+            if cmd[:2] == ["git", "show"] and cmd[2].endswith("agentops/ownership.tsv"):
+                return subprocess.CompletedProcess(cmd, 0, "eng-*\tsrc/*\n", "")
+            if cmd[:2] == ["git", "show"] and cmd[2].endswith("agentops/config"):
+                return subprocess.CompletedProcess(cmd, 0, "protected = vendor/*\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        owns, is_protected = land.committed_settings(sh)
+        self.assertTrue(owns("eng-x", "src/a.py"))
+        self.assertFalse(owns("eng-x", "docs/a.md"))
+        self.assertTrue(is_protected("vendor/x.py"))
+        self.assertIn(["git", "show", "origin/main:agentops/ownership.tsv"], calls)
 
 
 if __name__ == "__main__":

@@ -184,15 +184,8 @@ def check_format(old_ok: bool = False) -> None:
 
 def config() -> dict:
     """agentops/config: `key = value` lines, `#` comments. Missing keys take CONFIG_DEFAULTS."""
-    out = dict(CONFIG_DEFAULTS)
     path = agentops_dir() / "config"
-    if path.exists():
-        for line in path.read_text().splitlines():
-            line = line.split("#", 1)[0].strip()
-            if "=" in line:
-                key, _, value = line.partition("=")
-                out[key.strip()] = value.strip()
-    return out
+    return parse_config(path.read_text() if path.exists() else "")
 
 
 def tmux_session() -> str:
@@ -226,8 +219,7 @@ def protected_globs() -> list[str]:
 
 
 def is_protected(rel_path: str) -> bool:
-    return any(fnmatch.fnmatch(rel_path, g) or rel_path.startswith(g.rstrip("*").rstrip("/") + "/")
-               for g in protected_globs() if g)
+    return protected_by(protected_globs(), rel_path)
 
 
 def state_dir() -> Path:
@@ -238,15 +230,48 @@ def state_dir() -> Path:
 
 # --------------------------------------------------------------------------- identity
 
+def _pane_name(pane: str) -> str:
+    """The @name of a tmux pane (the agent af started in it), or ''."""
+    if not pane:
+        return ""
+    try:
+        proc = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{@name}"],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    name = proc.stdout.strip() if proc.returncode == 0 else ""
+    return "" if name in ("dashboard", "needs-me") else name
+
+
+_PANE_AGENT: dict = {}
+
+
+def pane_agent() -> str:
+    """The agent whose tmux pane this process runs in (from the pane's @name), or ''."""
+    pane = os.environ.get("TMUX_PANE", "")
+    if pane not in _PANE_AGENT:
+        _PANE_AGENT[pane] = _pane_name(pane)
+    return _PANE_AGENT[pane]
+
+
 def identity() -> dict:
     """Who this session is, from the environment `af agent` sets at launch.
 
     A session started by hand (you, or any session not launched through the script) has no
-    AGENT_NAME and is treated as human-driven.
+    AGENT_NAME and is treated as human-driven, unless it runs inside an agent's tmux pane.
     """
+    # Decision: an empty AGENT_NAME inside a pane that af started for an agent is that agent, not
+    # the human. Rejected: trusting the variable alone, which `AGENT_NAME= af msg …` cleared to
+    # speak as the human (the shell guard also refuses such overrides).
+    name = os.environ.get("AGENT_NAME", "")
+    role = os.environ.get("AGENT_ROLE", "")
+    if not name:
+        name = pane_agent()
+        if name:
+            role = (latest_by_name(name) or {}).get("role") or infer_role(name)
     return {
-        "name": os.environ.get("AGENT_NAME", ""),
-        "role": os.environ.get("AGENT_ROLE", ""),
+        "name": name,
+        "role": role,
         "ticket": os.environ.get("AGENT_TICKET", ""),
         "model": os.environ.get("AGENT_MODEL", ""),
         "effort": os.environ.get("AGENT_EFFORT", ""),
@@ -256,7 +281,96 @@ def identity() -> dict:
 
 
 def is_registered() -> bool:
-    return bool(os.environ.get("AGENT_NAME"))
+    return bool(identity()["name"])
+
+
+def agent_ancestor() -> str:
+    """The name of the agent program (claude, codex) this process runs under, or ''."""
+    pid = os.getpid()
+    for _ in range(24):
+        try:
+            proc = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True,
+                                  text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        out = proc.stdout.strip()
+        if proc.returncode != 0 or not out:
+            return ""
+        ppid, _, comm = out.partition(" ")
+        prog = os.path.basename(comm.strip())
+        if pid != os.getpid() and prog in AGENT_PROGRAMS:
+            return prog
+        try:
+            pid = int(ppid)
+        except ValueError:
+            return ""
+        if pid <= 1:
+            return ""
+    return ""
+
+
+def agent_caller() -> str:
+    """Why this process counts as an agent session, or '' when nothing says so."""
+    if os.environ.get("AGENT_NAME"):
+        return f"AGENT_NAME is {os.environ['AGENT_NAME']}"
+    if pane_agent():
+        return f"it runs in {pane_agent()}'s tmux pane"
+    prog = agent_ancestor()
+    if prog:
+        return f"it runs under {prog}"
+    return ""
+
+
+def af_home() -> Path:
+    """The agent-factory home folder (~/.agent-factory, or AF_INSTALL_HOME)."""
+    if HARNESS.parent.name == "versions":
+        return HARNESS.parent.parent
+    return Path(os.environ.get("AF_INSTALL_HOME") or Path.home() / ".agent-factory")
+
+
+def human_token_path() -> Path:
+    return af_home() / "human-token"
+
+
+def human_token(create: bool = False) -> str:
+    """The secret the Mac app passes (AF_HUMAN_TOKEN) to prove the human pressed the button."""
+    path = human_token_path()
+    try:
+        return path.read_text().strip()
+    except OSError:
+        if not create:
+            return ""
+    import secrets
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(secrets.token_hex(24) + "\n")
+    return path.read_text().strip()
+
+
+def human_proof() -> str:
+    """'' when this call is from the human, else why it is refused.
+
+    The human is: not an agent session (no AGENT_NAME, not in an agent's pane, not under claude or
+    codex) and either the Mac app (AF_HUMAN_TOKEN matches the token file) or a terminal (stdin is
+    a tty; an agent's shell tool has none)."""
+    # Decision: two checks. The environment and process ancestry say it is not an agent; the token
+    # or a terminal says a person is there. Agents cannot read the token: both guards refuse it.
+    why = agent_caller()
+    if why:
+        return f"this is an agent session ({why}); only the human answers prompts"
+    token = os.environ.get("AF_HUMAN_TOKEN", "")
+    if token:
+        import hmac
+        if hmac.compare_digest(token, human_token() or "\0"):
+            return ""
+        return "AF_HUMAN_TOKEN does not match the human token"
+    try:
+        if sys.stdin.isatty():
+            return ""
+    except (AttributeError, ValueError):
+        pass
+    return "run it from a terminal or the Mac app (no terminal, and no AF_HUMAN_TOKEN)"
 
 
 # --------------------------------------------------------------------------- roles and leads
@@ -338,34 +452,44 @@ def leads() -> list[str]:
 # --------------------------------------------------------------------------- locking
 
 class Lock:
-    """A directory lock (mkdir is atomic). Stale after 30 s."""
+    """An OS file lock (fcntl.flock) on agentops/state/.flock-<name>, freed when the holder exits."""
 
-    def __init__(self, name: str):
-        self.path = state_dir() / f".lock-{name}"
+    # Decision: flock, which the kernel frees if the holder dies, so there is no stale takeover.
+    # Rejected: the old mkdir lock that was taken over after 30 s, which let two waiters both in.
+    def __init__(self, name: str, timeout: float = 60):
+        self.path = state_dir() / f".flock-{name}"
+        self.timeout = timeout
+        self.handle = None
 
     def __enter__(self):
+        import fcntl
         import time
-        deadline = time.time() + 10
+        self.handle = open(self.path, "a")
+        deadline = time.time() + self.timeout
         while True:
             try:
-                self.path.mkdir()
+                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return self
-            except FileExistsError:
-                try:
-                    if time.time() - self.path.stat().st_mtime > 30:
-                        self.path.rmdir()
-                        continue
-                except FileNotFoundError:
-                    continue
+            except BlockingIOError:
                 if time.time() > deadline:
+                    self.handle.close()
                     raise TimeoutError(f"lock {self.path} held too long")
-                time.sleep(0.05)
+                time.sleep(0.02)
 
     def __exit__(self, *exc):
-        try:
-            self.path.rmdir()
-        except FileNotFoundError:
-            pass
+        import fcntl
+        if self.handle:
+            fcntl.flock(self.handle, fcntl.LOCK_UN)
+            self.handle.close()
+            self.handle = None
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write through a temp file and rename it into place: readers see the old file or the new one."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 # --------------------------------------------------------------------------- registry
@@ -451,8 +575,8 @@ def write_registry(rows: list[dict]) -> None:
         shared.append("\t".join(str(out.get(f, "")).replace("\t", " ") for f in REGISTRY_FIELDS))
         if any(row.get(f) and os.path.isabs(str(row[f])) for f in LOCAL_ONLY):
             local.append("\t".join(str(row.get(f, "")).replace("\t", " ") for f in LOCAL_FIELDS))
-    registry_path().write_text("\n".join(shared) + "\n")
-    local_registry_path().write_text("\n".join(local) + "\n")
+    write_atomic(registry_path(), "\n".join(shared) + "\n")
+    write_atomic(local_registry_path(), "\n".join(local) + "\n")
 
 
 def append_registry(row: dict) -> None:
@@ -493,12 +617,13 @@ def read_state(session_id: str) -> dict:
 
 
 def write_state(sid: str, **fields) -> dict:
-    data = read_state(sid)
-    data.update(fields)
-    data["updated_at"] = now()
-    tmp = state_file(sid).with_suffix(f".{os.getpid()}.tmp")  # two hooks may write at once
-    tmp.write_text(json.dumps(data, indent=1))
-    tmp.replace(state_file(sid))
+    # Decision: read, change and write under one lock: two hooks run on the same call, and an
+    # unlocked read-modify-write lost one of their updates.
+    with Lock(f"state-{sid}", timeout=10):
+        data = read_state(sid)
+        data.update(fields)
+        data["updated_at"] = now()
+        write_atomic(state_file(sid), json.dumps(data, indent=1))
     return data
 
 
@@ -583,16 +708,10 @@ def tmux_set(option: str, value: str) -> None:
 
 # --------------------------------------------------------------------------- ownership
 
-def ownership_rules() -> list[tuple[str, str]]:
-    """(session-name glob, path glob) pairs from agentops/ownership.tsv in the main checkout
-    (.claude/ownership.tsv in repos set up before the code moved out)."""
-    path = main_root() / "agentops" / "ownership.tsv"
-    if not path.exists():
-        path = main_root() / ".claude" / "ownership.tsv"
+def parse_ownership(text: str) -> list[tuple[str, str]]:
+    """(session-name glob, path glob) pairs from the text of an ownership.tsv."""
     rules = []
-    if not path.exists():
-        return rules
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         line = line.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
@@ -602,11 +721,81 @@ def ownership_rules() -> list[tuple[str, str]]:
     return rules
 
 
-def owns(name: str, rel_path: str) -> bool:
-    for who, pattern in ownership_rules():
+def ownership_rules() -> list[tuple[str, str]]:
+    """(session-name glob, path glob) pairs from agentops/ownership.tsv in the main checkout
+    (.claude/ownership.tsv in repos set up before the code moved out)."""
+    path = main_root() / "agentops" / "ownership.tsv"
+    if not path.exists():
+        path = main_root() / ".claude" / "ownership.tsv"
+    return parse_ownership(path.read_text()) if path.exists() else []
+
+
+def owns_by(rules: list[tuple[str, str]], name: str, rel_path: str) -> bool:
+    for who, pattern in rules:
         if fnmatch.fnmatch(name, who) and fnmatch.fnmatch(rel_path, pattern.replace("$NAME", name)):
             return True
     return False
+
+
+def owns(name: str, rel_path: str) -> bool:
+    return owns_by(ownership_rules(), name, rel_path)
+
+
+def parse_config(text: str) -> dict:
+    """`key = value` lines of an agentops/config text, over CONFIG_DEFAULTS."""
+    out = dict(CONFIG_DEFAULTS)
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" in line:
+            key, _, value = line.partition("=")
+            out[key.strip()] = value.strip()
+    return out
+
+
+def protected_by(globs: list[str], rel_path: str) -> bool:
+    return any(fnmatch.fnmatch(rel_path, g) or rel_path.startswith(g.rstrip("*").rstrip("/") + "/")
+               for g in globs if g)
+
+
+# The team's settings and live state: only af's own commands and the ops role change them.
+SETTINGS_PATHS = ("agentops/config", "agentops/ownership.tsv", "agentops/roles.tsv",
+                  "agentops/sessions.tsv", "agentops/sessions.local.tsv", "agentops/state/",
+                  ".claude/ownership.tsv")
+
+
+def is_settings_path(rel_path: str) -> bool:
+    rel_path = rel_path.removeprefix("./")
+    return any(rel_path == p or (p.endswith("/") and rel_path.startswith(p)) for p in SETTINGS_PATHS)
+
+
+# --------------------------------------------------------------------------- tmux session ownership
+
+def session_repo_problem(target: str, stamp: bool = True) -> str:
+    """'' when the tmux session `target` (=name:) belongs to this repo, else why not.
+
+    A session is stamped with its repo's main checkout in the session option @repo when af first
+    uses it; a command from another repo whose session has the same name is then refused."""
+    # Decision: stamp lazily, so a session started by an older version is claimed by the first repo
+    # that uses it. Rejected: refusing unstamped sessions, which would break running teams.
+    session = target.strip("=:")
+    try:
+        proc = subprocess.run(["tmux", "show-options", "-qv", "-t", session, "@repo"],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""  # no such session (yet): nothing to compare
+    here = str(main_root().resolve())
+    there = proc.stdout.strip()
+    if not there:
+        if stamp:
+            subprocess.run(["tmux", "set-option", "-t", session, "@repo", here],
+                           capture_output=True, text=True, timeout=5)
+        return ""
+    if there != here:
+        return (f"tmux session {session} belongs to {there}, not this repo ({here}). Two repos share "
+                "the name: set a different tmux_session in agentops/config.")
+    return ""
 
 
 # --------------------------------------------------------------------------- tickets

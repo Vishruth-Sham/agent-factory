@@ -91,8 +91,18 @@ def sessions() -> list[dict]:
     rows = {}
     for row in c.read_registry():
         rows[row["session_id"]] = row
+    # Decision: one row per name, its newest session. An older row of the same name that never got
+    # an end time (a crash, then a fresh start) is superseded, not a second live session.
+    newest = {}
+    for sid, row in rows.items():
+        if row.get("name"):
+            prev = newest.get(row["name"])
+            if not prev or row.get("started_at", "") >= prev.get("started_at", ""):
+                newest[row["name"]] = row
     out = []
     for sid, row in rows.items():
+        if row.get("name") and newest.get(row["name"]) is not row:
+            continue
         st = states.get(sid, {})
         state = st.get("state", "unknown")
         if state != "ended" and st.get("pid") and not c.pid_alive(st["pid"]):
@@ -179,7 +189,7 @@ def snapshot(include_ended: bool = False) -> str:
         if t.get("status") in {"in-progress", "blocked", "in-review"} and t.get("assignee"):
             by_assignee.setdefault(t["assignee"], t)
     lines = [f"agents · {dt.datetime.now().strftime('%a %d %b %H:%M:%S')}", ""]
-    header = (f"{'SESSION':13} {'ROLE':11} {'LEAD':10} {'MODEL':13} {'TICKET':16} {'STATE':20} {'SINCE':>5}  "
+    header = (f"{'SESSION':13} {'ROLE':12} {'LEAD':10} {'MODEL':13} {'TICKET':18} {'STATE':20} {'SINCE':>5}  "
               f"{'YOU':9}  LAST ACTION")
     lines.append(header)
     shown = 0
@@ -191,7 +201,7 @@ def snapshot(include_ended: bool = False) -> str:
         t = by_assignee.get(s.get("name", ""))
         ticket = s.get("ticket") or ""
         if t:
-            ticket = f"{t['key']} {t['status'][:11]}"
+            ticket = f"{t['key']} {t['status']}"
             if t["status"] == "blocked":
                 blk = [o for k, o in c.ticket_links(t) if k == "blocked-by"]
                 ticket = f"{t['key']} →{blk[0] if blk else '?'}"
@@ -200,7 +210,7 @@ def snapshot(include_ended: bool = False) -> str:
         you = you_column(state, s["since_min"], limit, color)
         current = live_model(s.get("transcript_path") or "") or s.get("model", "")
         model = f"{current}·{s.get('effort','')}".strip("·")
-        lines.append(f"{name[:13]:13} {s.get('role','')[:11]:11} {(s.get('lead') or '')[:10]:10} {model[:13]:13} {ticket[:16]:16} "
+        lines.append(f"{name[:13]:13} {s.get('role','')[:12]:12} {(s.get('lead') or '')[:10]:10} {model[:13]:13} {ticket[:18]:18} "
                      f"{state[:20]:20} {fmt_age(s['since_min']):>5}  {you}  {s.get('last_action','')[:60]}{flag}")
         shown += 1
     if not shown:

@@ -7,8 +7,8 @@
 Claude sessions can also use Claude Code's SendMessage with each other. Codex has nothing that
 reaches another session, so this is how a Codex session sends, and how anyone reaches a Codex one.
 
-Delivery: when the recipient is running in this repo's tmux session (tmux_session in agentops/config) and not waiting on an approval
-prompt, the message is typed into its window as a prompt starting
+Delivery: when the recipient is running in this repo's tmux session (tmux_session in agentops/config),
+its screen shows no approval prompt and its input line holds no draft, the message is typed into its window as a prompt starting
 `[agentops message from <sender>]`. Otherwise it waits in the recipient's inbox
 (agentops/state/inbox-<name>.jsonl) and is shown at the start of its next turn. Either way it is
 logged in agentops/worklog/<sender>.md, like every SendMessage.
@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import agentops_common as c  # noqa: E402
+import screen  # noqa: E402
 
 TMUX = shutil.which("tmux") or "tmux"
 SESSION = c.tmux_session()  # tmux_session in agentops/config; one per repo
@@ -57,16 +58,36 @@ def waiting_on_human(name: str) -> bool:
     return c.read_state(row.get("session_id", "")).get("state") == "waiting for you"
 
 
-def type_into(pane: str, text: str) -> bool:
-    """Paste the message as one bracketed paste (newlines stay inside it), then press Enter."""
+def why_not_type(pane: str) -> str:
+    """'' when the pane can be typed into now, else why the message waits in the inbox instead."""
+    # Decision: look at the screen, whatever the state file says. The state can be stale (a hook
+    # of another tool call flips it to working while the prompt is still up), and Enter on a
+    # prompt answers it.
+    proc = tmux("capture-pane", "-p", "-t", pane)
+    if proc.returncode != 0:
+        return "its screen could not be read"
+    shown = proc.stdout
+    if screen.parse_prompt(shown):
+        return "it shows an approval prompt"
+    if screen.draft(shown):
+        return "its input line holds a half-typed draft"
+    return ""
+
+
+def type_into(pane: str, text: str) -> str:
+    """Paste the message as one bracketed paste (newlines stay inside it), then press Enter.
+    Returns '' when typed, else tmux's error."""
     buf = f"agentops-msg-{os.getpid()}"
-    if tmux("load-buffer", "-b", buf, "-", stdin=text).returncode != 0:
-        return False
-    if tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", pane).returncode != 0:
+    loaded = tmux("load-buffer", "-b", buf, "-", stdin=text)
+    if loaded.returncode != 0:
+        return (loaded.stderr or "load-buffer failed").strip()
+    pasted = tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", pane)
+    if pasted.returncode != 0:
         tmux("delete-buffer", "-b", buf)
-        return False
+        return (pasted.stderr or "paste-buffer failed").strip()
     time.sleep(0.3)  # let the TUI take the paste before the Enter that submits it
-    return tmux("send-keys", "-t", pane, "Enter").returncode == 0
+    entered = tmux("send-keys", "-t", pane, "Enter")
+    return "" if entered.returncode == 0 else (entered.stderr or "send-keys failed").strip()
 
 
 def known() -> dict:
@@ -119,11 +140,21 @@ def main() -> None:
     ticket = (a.ticket or me["ticket"] or "").upper()
     line = c.message_text(sender, text, ticket)
     pane = "" if waiting_on_human(a.to) else live_pane(a.to)
-    if pane and type_into(pane, line):
+    reason = ""
+    if pane:
+        other = c.session_repo_problem(TARGET)
+        if other:
+            c.fail(other)
+        reason = why_not_type(pane)
+    error = type_into(pane, line) if pane and not reason else "not typed"
+    if not error:
         status, said = "", f"delivered to {a.to} (typed into its window)"
     else:
         c.inbox_put(a.to, sender, text, ticket)
-        status, said = " · queued", f"queued for {a.to}: it sees the message at the start of its next turn"
+        if pane and not reason:
+            reason = f"tmux could not type ({error})"
+        status, said = " · queued", (f"queued for {a.to}: it sees the message at the start of its next turn"
+                                     + (f" ({reason})" if reason else ""))
     c.log_message(sender, a.to, (f"[{ticket}] " if ticket else "") + text, status)
     print(said)
 

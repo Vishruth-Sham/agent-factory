@@ -50,7 +50,46 @@ def save(t: dict, history: str | None = None) -> None:
         if "## History" not in body:
             body = body.rstrip() + "\n\n## History\n"
         t["_body"] = body.rstrip("\n") + f"\n- {t['updated']} · {actor()} · {history}\n"
-    Path(t["_path"]).write_text(c.render_ticket(t))
+    c.write_atomic(Path(t["_path"]), c.render_ticket(t))
+
+
+def locked(f):
+    """Run a command that changes tickets under the tickets lock: read, change and write as one."""
+    # Decision: every ticket write under one lock, written through a temp file. Rejected: locking
+    # only `new`, which lost 10 of 12 concurrent comments and let readers see half-written files.
+    def run(a):
+        with c.Lock("tickets"):
+            return f(a)
+    return run
+
+
+def clean_title(title: str) -> str:
+    """One line: a newline in a title would write extra header lines (and could set key or type)."""
+    return " ".join(str(title or "").split())
+
+
+def clean_body(text: str | None) -> str | None:
+    """Inline text cleaned like a file's: a line that starts a section would split the ticket."""
+    if text is None:
+        return None
+    return __import__("re").sub(r"(?m)^(## )", r" \1", text.strip())
+
+
+MANAGERS = ("lead", "ops", "scrum-master")
+
+
+def may_manage(t: dict | None = None) -> None:
+    """Only the human, a lead or the scrum master reassigns tickets."""
+    me = c.identity()
+    if me["name"] and me["role"] not in MANAGERS:
+        c.fail(f"only a lead or the scrum master assigns tickets (you are {me['role'] or 'unregistered'})")
+
+
+def may_move(t: dict, new: str) -> None:
+    """An engineer moves only its own tickets; leads, ops, the scrum master and the human any."""
+    me = c.identity()
+    if me["name"] and me["role"] not in MANAGERS and t.get("assignee") not in ("", me["name"]):
+        c.fail(f"{t['key']} is assigned to {t.get('assignee')}: only they, a lead or the human move it")
 
 
 def get(key: str) -> dict:
@@ -91,7 +130,10 @@ def one_text(inline: str | None, path: str | None, what: str) -> str | None:
 
 
 def cmd_new(a) -> None:
-    a.body = one_text(a.body, a.body_file, "body")
+    a.title = clean_title(a.title)
+    if not a.title:
+        sys.exit("ticket: the title is empty")
+    a.body = one_text(clean_body(a.body), a.body_file, "body")
     with c.Lock("tickets"):
         prefix = c.ticket_prefix()
         nums = [int(m.group(1)) for p in c.tickets_dir().glob(f"{prefix}-*.md")
@@ -114,7 +156,7 @@ def cmd_new(a) -> None:
             "created": ts, "updated": ts, "fixed_in": "", "verify": a.verify or "",
             "_path": str(c.tickets_dir() / f"{key}-{slug(a.title)}.md"), "_body": body,
         }
-        Path(t["_path"]).write_text(c.render_ticket(t))
+        c.write_atomic(Path(t["_path"]), c.render_ticket(t))
     print(key)
     if a.type == "bug" and not a.assignee:
         lead = t["lead"] or "your lead"
@@ -177,6 +219,7 @@ def check_done(t: dict, sha: str | None, verify: str | None) -> list[str]:
 def cmd_move(a) -> None:
     t = get(a.key)
     old, new = t.get("status", ""), a.status
+    may_move(t, new)
     if new not in c.STATUSES:
         c.fail(f"unknown status {new}; one of {', '.join(c.STATUSES)}")
     if new not in TRANSITIONS.get(old, set()):
@@ -204,20 +247,32 @@ def cmd_move(a) -> None:
         problems.append("--reason is required for wontfix")
     if problems:
         c.fail(f"{t['key']} cannot move to {new}:\n  - " + "\n  - ".join(problems))
+    # The checks above may run a test suite: take the lock only for the write, and re-read the
+    # ticket under it so a change made meanwhile is kept (or the move refused if its status moved).
+    with c.Lock("tickets"):
+        t = get(a.key)
+        if t.get("status", "") != old:
+            c.fail(f"{t['key']} changed to {t.get('status')} while this ran; nothing was changed")
+        apply_move(t, a, old, new)
+
+
+def apply_move(t: dict, a, old: str, new: str) -> None:
     t["status"] = new
     note = f"status {old} → {new}"
     if new == "done" and a.sha:
         t["fixed_in"] = a.sha
         note += f"; fixed_in {a.sha[:10]}"
-    if a.verify:
-        t["verify"] = a.verify
+    if a.verify and new == "done":
+        t["verify"] = a.verify  # what closed it; the lead sets verify: when creating the ticket
     if a.reason:
         note += f"; reason: {a.reason}"
     save(t, note)
     print(f"{t['key']}: {note}")
 
 
+@locked
 def cmd_assign(a) -> None:
+    may_manage()
     t = get(a.key)
     old = t.get("assignee") or "nobody"
     t["assignee"] = a.name
@@ -229,12 +284,13 @@ def cmd_assign(a) -> None:
         t["lead"] = lead
     if t.get("status") == "backlog":
         t["status"] = "todo"
-        moved = "; status backlog → todo"
+        moved += "; status backlog → todo"
     save(t, f"assignee {old} → {a.name}{moved}")
     print(f"{t['key']} assigned to {a.name}. Notify them: {send_how()} to {a.name} "
           f"\"ASSIGNED {t['key']}: {t.get('title')}\"")
 
 
+@locked
 def cmd_comment(a) -> None:
     text = one_text(a.text, a.file, "comment")
     if not text:
@@ -255,6 +311,7 @@ def cmd_comment(a) -> None:
     print(f"{t['key']}: comment added")
 
 
+@locked
 def cmd_link(a) -> None:
     t = get(a.key)
     other = get(a.other)

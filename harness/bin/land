@@ -62,20 +62,47 @@ def verify_command(key: str, commit: str, handoff: dict) -> list[str]:
     return ["af", "verify", "--name", key, "--at", commit, "--", *handoff["test"]]
 
 
-def check_tests(sh, key: str, handoff: dict) -> str:
+def ticket_test(ticket: dict) -> list[str]:
+    """The test command in the ticket's verify: field (set by the lead), or [] when it has none."""
+    raw = (ticket.get("verify") or "").strip().strip("`")
+    if not raw:
+        return []
+    try:
+        words = shlex.split(raw)
+    except ValueError:
+        raise Stop(f"the ticket's verify: field can't be read: {raw}")
+    if "--" in words and (words[:2] == ["af", "verify"] or words[:1] == ["verify"]
+                          or (words and words[0].endswith("scripts/verify"))):
+        return words[words.index("--") + 1:]
+    return words
+
+
+def check_tests(sh, key: str, handoff: dict, ticket: dict | None = None) -> str:
+    # Decision: the lead's test command (the ticket's verify:) wins over the engineer's handoff,
+    # and they must agree. Rejected: rerunning only the handoff's command and comparing the counts
+    # it prints with the counts the same handoff claims, both written by the engineer.
+    want = ticket_test(ticket or {})
+    note = ""
+    if want and want != handoff["test"]:
+        raise Stop(f"the handoff's test command ({shlex.join(handoff['test'])}) is not the ticket's "
+                   f"verify: ({shlex.join(want)}). Hand off with the ticket's command.")
+    if not want:
+        note = " (the ticket has no verify: field, so the handoff's own command ran)"
     out = sh(verify_command(key, handoff["commit"], handoff)).stdout
     found = COUNTS.search(out)
     if not found or found.groups() != handoff["counts"]:
         raise Stop(f"test counts differ from the handoff: {found.groups() if found else 'none'} "
                    f"now, {handoff['counts']} claimed")
-    return f"VERIFY RESULT: {found.group(0)}"
+    if int(found.group(1)) == 0:
+        raise Stop("the test command executed no tests")
+    return f"VERIFY RESULT: {found.group(0)}{note}"
 
 
-def check_ownership(sh, owner: str, commit: str, owns, is_protected=lambda f: False) -> None:
+def check_ownership(sh, owner: str, commit: str, owns, is_protected=lambda f: False, base: str = "") -> None:
     # --no-renames: a moved file must list both its old and new path, or a rename out of a protected path hides
-    files = sh(["git", "diff", "--name-only", "--no-renames", f"{MAIN}...{commit}"]).stdout.splitlines()
+    files = sh(["git", "diff", "--name-only", "--no-renames", f"{base or MAIN}...{commit}"]).stdout.splitlines()
     if not files:
-        raise Stop(f"the handoff commit changes nothing compared with {MAIN}")
+        raise Stop(f"the handoff commit changes nothing compared with {base or MAIN}")
     # Decision: the edit guard only sees Edit and Write, so a shell write could change a protected path
     # or the harness. Check the whole diff here, where every change has to pass.
     protected = [f for f in files if is_protected(f)]
@@ -92,12 +119,42 @@ def on_remote(sh, commit: str) -> bool:
     return sh(["git", "merge-base", "--is-ancestor", commit, f"{REMOTE}/{MAIN}"], check=False).returncode == 0
 
 
+def land_merge(sh, key: str, commit: str) -> str:
+    """The first parent of the merge commit land made for `key` that holds `commit`, or ''."""
+    log = sh(["git", "log", "--merges", "--format=%H %P%x09%s", f"{REMOTE}/{MAIN}"], check=False).stdout
+    for line in log.splitlines():
+        head, _, subject = line.partition("\t")
+        parts = head.split()
+        if len(parts) >= 3 and subject.startswith(f"Merge {key}:"):
+            if sh(["git", "merge-base", "--is-ancestor", commit, parts[2]], check=False).returncode == 0:
+                return parts[1]
+    return ""
+
+
+RECORDS = "agentops/"
+
+
 def sync_main(sh) -> None:
     """The remote's main gets our local records first, so the PR shows only the ticket's commits."""
     if sh(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() != MAIN:
         raise Stop(f"the main checkout is not on {MAIN}")
     if sh(["git", "merge-base", "--is-ancestor", f"{REMOTE}/{MAIN}", MAIN], check=False).returncode != 0:
         raise Stop(f"{REMOTE}/{MAIN} has commits yours does not: pull first")
+    # Decision: push only records. Local main ahead of the remote with code, or with a change to the
+    # team's settings, is something no landed ticket explains: the human pushes that after a look.
+    ahead = sh(["git", "log", "--format=%H", f"{REMOTE}/{MAIN}..{MAIN}"], check=False).stdout.split()
+    if ahead:
+        files = sh(["git", "diff", "--name-only", "--no-renames", f"{REMOTE}/{MAIN}..{MAIN}"]).stdout.splitlines()
+        odd = [f for f in files if not f.startswith(RECORDS) or c.is_settings_path(f)]
+        if odd:
+            raise Stop(f"local {MAIN} is {len(ahead)} commit(s) ahead of {REMOTE} with changes that are not "
+                       f"records: {', '.join(odd[:8])}. Review and push them yourself, then land again.")
+    conversations = c.main_root() / "agentops" / "conversations"
+    if conversations.exists():
+        scan = sh(["af", "secret-scan", str(conversations)], check=False)
+        if scan.returncode != 0:
+            raise Stop("a secret value is in agentops/conversations (conversation logs are committed "
+                       "and pushed): remove it first.\n" + scan.stdout.strip()[-600:])
     sh(["git", "push", REMOTE, MAIN])
 
 
@@ -138,10 +195,17 @@ def land(ticket: dict, handoff_text: str, sh, owns, trailers: str, dry_run: bool
     handoff = read_handoff(handoff_text)
     commit = handoff["commit"]
     if on_remote(sh, commit):  # an earlier run merged it: only the closing steps are left
+        # Decision: only a merge land made counts, and the ownership check still runs. Rejected:
+        # closing any ticket whose commit is on main, which let an agent push first and land after.
+        base = land_merge(sh, key, commit)
+        if not base:
+            raise Stop(f"{commit[:10]} is already on {REMOTE}/{MAIN}, but not through a land of {key} "
+                       "(no 'Merge {key}: …' merge holds it). Find out how it got there before closing.")
+        check_ownership(sh, owner, commit, owns, is_protected, base=base)
         if dry_run:
             return f"{key}: already merged on the remote; a real run would close it"
         return f"{key} closed at {close(sh, key, handoff)[:10]} (was already merged)"
-    result = check_tests(sh, key, handoff)
+    result = check_tests(sh, key, handoff, ticket)
     check_ownership(sh, owner, commit, owns, is_protected)
     if dry_run:
         return f"{key}: checks pass ({result}). Nothing pushed."
@@ -167,6 +231,28 @@ def landing(dry_run: bool):
             print("land: another lead is landing a ticket; waiting for it to finish …", file=sys.stderr)
             fcntl.flock(handle, fcntl.LOCK_EX)
         yield
+
+
+def committed_settings(sh):
+    """Ownership and protected globs as committed on the remote's main (else local main), not as
+    they are on disk, where any session could have just changed them."""
+    # Decision: read the settings from a commit. Rejected: the working tree's files, which an agent
+    # could edit just before a land to own the files it changed.
+    sh(["git", "fetch", "-q", REMOTE], check=False)
+
+    def committed(rel: str) -> str | None:
+        for ref in (f"{REMOTE}/{MAIN}", MAIN):
+            done = sh(["git", "show", f"{ref}:{rel}"], check=False)
+            if done.returncode == 0:
+                return done.stdout
+        return None
+
+    ownership = committed("agentops/ownership.tsv")
+    if ownership is None:
+        ownership = committed(".claude/ownership.tsv") or ""
+    rules = c.parse_ownership(ownership)
+    globs = c.parse_config(committed("agentops/config") or "")["protected"].split()
+    return (lambda name, f: c.owns_by(rules, name, f)), (lambda f: c.protected_by(globs, f))
 
 
 def trailers_for(key: str) -> str:
@@ -196,8 +282,9 @@ def main() -> int:
         c.fail(f"no handoff at {path}")
     try:
         with landing(a.dry_run):
-            print(land(ticket, path.read_text(), shell, c.owns, trailers_for(ticket["key"]), a.dry_run,
-                       c.is_protected))
+            owns, is_protected = committed_settings(shell)
+            print(land(ticket, path.read_text(), shell, owns, trailers_for(ticket["key"]), a.dry_run,
+                       is_protected))
     except Stop as stop:
         print(f"land: {stop}", file=sys.stderr)
         return 1

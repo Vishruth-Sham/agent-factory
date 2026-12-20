@@ -10,6 +10,8 @@ Layout of the home folder:
                                lib/, agents/ and skills/ (a Claude Code plugin), settings.json, rules.md
   current -> versions/…        the version every session is launched with; an update swaps it, so the
                                next hook call of a running session already uses the new code
+  human-token                  a secret only the Mac app reads (mode 600): proves a button press
+                               was the human's (`af answer`); agent sessions can't read it
   bin/af -> ../current/bin/af  put ~/.agent-factory/bin on your PATH (or use --link-bin /usr/local/bin)
 
 Nothing goes into any repo. Standard library only (Python 3.10+).
@@ -79,7 +81,23 @@ def install(home: Path, source: Path = SOURCE) -> tuple[Path, bool]:
             af.unlink()
         af.symlink_to(Path("..") / "current" / "bin" / "af")
     prune(versions, keep={vid})
+    make_token(home)
     return dest, changed
+
+
+def make_token(home: Path) -> None:
+    """home/human-token (mode 600): the Mac app passes it to `af answer` to show the human pressed
+    the button. Agent sessions are refused reads of it by the guards."""
+    path = home / "human-token"
+    if path.exists():
+        return
+    import secrets
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return
+    with os.fdopen(fd, "w") as f:
+        f.write(secrets.token_hex(24) + "\n")
 
 
 def prune(versions: Path, keep: set[str]) -> None:

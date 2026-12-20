@@ -83,7 +83,7 @@ class Init(unittest.TestCase):
         config = (repo / "agentops" / "config").read_text()
         self.assertIn("ticket_prefix = WEB", config)
         self.assertIn(f"format = {c.FORMAT}", config)
-        self.assertIn("tmux_session = agents-shop", config)
+        self.assertRegex(config, r"tmux_session = agents-shop-[0-9a-f]{4}\n")
         ignore = (repo / ".gitignore").read_text().splitlines()
         for line in ("agentops/sessions.local.tsv", "agentops/state/", "agentops/away-minutes"):
             self.assertIn(line, ignore)
@@ -256,7 +256,7 @@ class MigrateBeforeConfig(unittest.TestCase):
         config = (repo / "agentops" / "config").read_text()
         self.assertIn("ticket_prefix = ABC", config)
         self.assertIn(f"format = {c.FORMAT}", config)
-        self.assertIn("tmux_session = agents-shop", config)
+        self.assertRegex(config, r"tmux_session = agents-shop-[0-9a-f]{4}\n")
         self.assertTrue((repo / "docs" / "decisions" / "README.md").exists())
         self.assertFalse(c.old_install(repo))  # the edited leftover no longer blocks the team
         self.assertIn("nothing to do", self.migrate(repo))

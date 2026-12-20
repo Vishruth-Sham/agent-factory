@@ -7,6 +7,7 @@
   af agent up [--open]           morning: resume the leads, active tickets' sessions and any left open; --open: iTerm
   af agent down [--checkpoint]   night: optional checkpoint prompt, back up transcripts, report, detach
   af agent list                  sessions from the registry with their live state
+  af agent end <name>            mark a stopped session ended (`up` no longer resumes it)
   af agent open                  open an iTerm window attached to the team
   af agent attach [--plain]      attach; in iTerm each tmux window opens as an iTerm tab (-CC)
 
@@ -31,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -39,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import agentops_common as c  # noqa: E402
+import screen  # noqa: E402
 
 TMUX = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
 CLAUDE = shutil.which("claude") or "claude"
@@ -135,9 +138,29 @@ def dashboard_cmd() -> str:
     return f"{shlex.quote(str(c.harness_link() / 'bin' / 'status'))} --watch"
 
 
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+STALE_DAYS = 7  # a session left open (no ended_at) longer than this is not resumed by `up`
+
+
+def check_name(name: str) -> None:
+    """Session names become folders, branches, file names and tmux fields: keep them plain."""
+    # Decision: lowercase letters, digits and dashes only. Rejected: any text, which let `/`, `..`,
+    # spaces and `|` (the tmux field separator) into .worktrees/<name>, wt/<name> and inbox files.
+    if not NAME.fullmatch(name or "") or name in ("dashboard", "needs-me", "human"):
+        c.fail(f"{name!r} is not a valid session name: use lowercase letters, digits and dashes, "
+               "starting with a letter or digit, at most 40 characters (e.g. eng-api, lead-web)")
+
+
+def check_session_repo() -> None:
+    problem = c.session_repo_problem(TARGET)
+    if problem:
+        c.fail(problem)
+
+
 def ensure_session() -> None:
     """The session always starts with window 0 = dashboard."""
     if session_exists():
+        check_session_repo()
         if not pane_for("dashboard"):
             proc = tmux("new-window", "-d", "-t", f"={SESSION}:0", "-n", "dashboard", "-c", str(c.main_root()),
                         "-P", "-F", "#{pane_id}", dashboard_cmd())
@@ -150,6 +173,7 @@ def ensure_session() -> None:
     proc = tmux("new-session", "-d", "-s", SESSION, "-n", "dashboard", "-x", "240", "-y", "60",
                 "-c", str(c.main_root()), "-P", "-F", "#{pane_id}", dashboard_cmd())
     style_session()
+    tmux("set-option", "-t", TARGET, "@repo", str(c.main_root().resolve()))
     tmux("set", "-p", "-t", proc.stdout.strip(), "@name", "dashboard")
     pin_name(proc.stdout.strip(), "dashboard")
 
@@ -349,6 +373,7 @@ def runtime_for(explicit: str | None, conf: dict, row: dict | None = None) -> st
 
 def cmd_start(a) -> None:
     name = a.name
+    check_name(name)
     role = role_for(name, a.role)
     conf = roles().get(role)
     if not conf:
@@ -437,10 +462,22 @@ def cmd_resume(a) -> None:
     print(f"tip: tell it → {prompt}")
 
 
+def stale(row: dict, days: int = STALE_DAYS) -> bool:
+    """A row left open (no ended_at) with no sign of life for `days`: a crash long ago."""
+    import datetime as dt
+    seen = [c.parse_time(row.get("started_at", ""))]
+    seen.append(c.parse_time(c.read_state(row.get("session_id", "")).get("updated_at", "")))
+    seen = [t for t in seen if t]
+    if not seen:
+        return False
+    return dt.datetime.now().astimezone() - max(seen) > dt.timedelta(days=days)
+
+
 def active_names() -> list[str]:
     """Who `up` brings back: assignees of in-progress/blocked tickets, plus every session that was
-    still open when things stopped (no ended_at: a reboot, a crash, tmux killed). A session you
-    closed yourself (/exit, Ctrl-D) has ended_at and stays closed."""
+    still open when things stopped (no ended_at: a reboot, a crash, tmux killed) within the last
+    STALE_DAYS days. A session you closed yourself (/exit, Ctrl-D), or ended with `af agent end`,
+    has ended_at and stays closed."""
     names = set()
     for t in c.all_tickets():
         if t.get("status") in {"in-progress", "blocked"} and t.get("assignee"):
@@ -451,8 +488,26 @@ def active_names() -> list[str]:
     for row in c.read_registry():
         if row.get("name"):
             latest[row["name"]] = row
-    names |= {n for n, row in latest.items() if not row.get("ended_at")}
+    # Decision: a session left open is resumed for a week, then left alone. Rejected: resuming every
+    # row with no ended_at forever, which brought back sessions that crashed weeks ago.
+    names |= {n for n, row in latest.items() if not row.get("ended_at") and not stale(row)}
     return sorted(names)
+
+
+def cmd_end(a) -> None:
+    """Mark a session ended in the registry, so `up` stops resuming it."""
+    row = c.latest_by_name(a.name)
+    if not row:
+        c.fail(f"no session named {a.name} in agentops/sessions.tsv")
+    p = pane_for(a.name)
+    if p and not p["dead"]:
+        c.fail(f"{a.name} is still running in pane {p['id']}: exit it first")
+    if row.get("ended_at"):
+        print(f"{a.name}: already ended at {row['ended_at']}")
+        return
+    c.update_registry(row["session_id"], ended_at=c.now())
+    c.write_state(row["session_id"], state="ended", since=c.now(), **c.NOT_ASKED)
+    print(f"{a.name}: marked ended; `af agent up` will not resume it")
 
 
 def cmd_up(a) -> None:
@@ -486,12 +541,31 @@ def cmd_up(a) -> None:
 def cmd_down(a) -> None:
     root = c.main_root()
     if a.checkpoint and session_exists():
+        check_session_repo()
         msg = ("End of day. Stop at the next safe point: add a ticket comment saying exactly where you "
                "stopped and what's next, then end your turn.")
+        typed, queued = [], []
         for p in panes():
-            if p["name"] not in ("", "dashboard") and not p["dead"]:
-                tmux("send-keys", "-t", p["id"], msg, "Enter")
-        print("checkpoint prompt sent to every live session; run `agent down` again once they're idle")
+            if p["name"] in ("", "dashboard", "needs-me") or p["dead"]:
+                continue
+            # Decision: look at the screen first. Enter on a permission prompt answers it (usually
+            # "Yes"). A session showing a prompt or a half-typed draft gets the checkpoint in its
+            # inbox instead, at the start of its next turn.
+            shown = tmux("capture-pane", "-p", "-t", p["id"])
+            if shown.returncode != 0 or screen.parse_prompt(shown.stdout) or screen.draft(shown.stdout):
+                c.inbox_put(p["name"], "human", msg)
+                queued.append(p["name"])
+                continue
+            sent = tmux("send-keys", "-t", p["id"], "-l", msg)
+            if sent.returncode == 0 and tmux("send-keys", "-t", p["id"], "Enter").returncode == 0:
+                typed.append(p["name"])
+            else:
+                c.inbox_put(p["name"], "human", msg)
+                queued.append(f"{p['name']} (tmux: {(sent.stderr or '').strip() or 'send failed'})")
+        print(f"checkpoint typed into: {', '.join(typed) or 'none'}")
+        if queued:
+            print(f"queued (a prompt or draft is on screen, or typing failed): {', '.join(queued)}")
+        print("run `agent down` again once they're idle")
         return
     subprocess.run([str(c.bin_path("transcripts")), "backup"], cwd=root)
     subprocess.run([str(c.bin_path("report"))], cwd=root)
@@ -563,6 +637,8 @@ def main() -> None:
     s = sub.add_parser("open"); s.set_defaults(f=cmd_open)
     s = sub.add_parser("down"); s.add_argument("--checkpoint", action="store_true"); s.set_defaults(f=cmd_down)
     s = sub.add_parser("list"); s.set_defaults(f=cmd_list)
+    s = sub.add_parser("end", help="mark a stopped session ended so `up` stops resuming it")
+    s.add_argument("name"); s.set_defaults(f=cmd_end)
     s = sub.add_parser("attach"); s.set_defaults(f=cmd_attach)
     s.add_argument("--plain", action="store_true", help="classic tmux attach even inside iTerm")
     a = p.parse_args()

@@ -1,4 +1,4 @@
-"""a guard's ask shows the session as waiting on the human, until the next tool call."""
+"""a guard's ask shows the session as waiting on the human, until that call runs or the turn ends."""
 import json
 import os
 import subprocess
@@ -42,10 +42,16 @@ class WaitingOnYou(unittest.TestCase):
                                         "tool_input": {"command": "x"}}, "PreToolUse")
         self.assertEqual(self.state()["state"], "waiting for you")
 
-    def test_the_next_call_clears_it(self):
+    def test_another_call_does_not_clear_it(self):
         self.ask()
         self.hook("session_events.py", {"session_id": "s1", "tool_use_id": "t2", "tool_name": "Bash",
                                         "tool_input": {"command": "x"}}, "PreToolUse")
+        self.assertEqual(self.state()["state"], "waiting for you")
+
+    def test_the_asked_calls_result_clears_it(self):
+        self.ask()
+        self.hook("session_events.py", {"session_id": "s1", "tool_use_id": "t1", "tool_name": "Bash",
+                                        "tool_input": {"command": "x"}}, "PostToolUse")
         self.assertEqual(self.state()["state"], "working")
 
 

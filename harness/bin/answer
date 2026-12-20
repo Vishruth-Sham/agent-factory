@@ -5,7 +5,12 @@
   answer <name> approve             choose "Yes" (once; never "Yes, and don't ask again")
   answer <name> deny                choose "No"
   … [--expect TEXT]                 refuse unless the prompt on screen contains TEXT
+  … [--expect-digest D]             refuse unless the whole prompt has digest D (from --show --json)
   … [--json]                        one JSON object instead of text (the Mac app reads this)
+
+Only the human: refused from an agent session (AGENT_NAME set, inside an agent's tmux pane, or
+under a claude/codex process), and unless the caller is a terminal or passes AF_HUMAN_TOKEN (the
+Mac app). Approve is refused when the prompt can't be read whole or shows no command.
 
 Guarded: the agent's pane is looked up in this repo's own tmux session only (`=name:`, never a
 prefix match into another repo's team). The pane is captured and must show a Claude Code
@@ -30,18 +35,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import agentops_common as c  # noqa: E402
+import screen  # noqa: E402
 
 TMUX = shutil.which("tmux") or "tmux"
-
-# Decision: read the prompt from the screen, not from the state file. The state says *that* the
-# agent waits (Notification, guard ask) but not which options Claude Code offers this time: their
-# count and order change with the tool and the version (Bash: Yes / Yes, and always allow … /
-# Yes, and switch to auto mode / No; Edit: Yes / Yes, and accept edits / No). Captured on Claude
-# Code 2.1.346; tests/fixtures/claude-prompts holds those screens.
-OPTION = re.compile(r"^\s*(?:❯\s*)?(\d{1,2})\.\s+(\S.*?)\s*$")
-RULE = re.compile(r"^\s*─{8,}\s*$")      # the full-width rule above the prompt box
-DASHES = re.compile(r"^\s*╌{8,}\s*$")    # the dashed box around the command or diff
-MAX_FOOTER = 3                            # non-blank lines allowed below the options (key hints)
+OPTION, RULE, DASHES = screen.OPTION, screen.RULE, screen.DASHES
+norm, parse_prompt = screen.norm, screen.parse_prompt
 
 
 def tmux(*args: str) -> subprocess.CompletedProcess:
@@ -51,64 +49,7 @@ def tmux(*args: str) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess([TMUX, *args], 1, "", str(e))
 
 
-def norm(text: str) -> str:
-    return " ".join(str(text).split()).casefold()
-
-
 # --------------------------------------------------------------------------- the prompt on screen
-
-def parse_prompt(screen: str) -> dict | None:
-    """The approval prompt at the bottom of a captured screen, or None.
-
-    {"question", "title", "detail": [lines], "options": [(number, text)]}. The prompt must be the
-    last thing on screen: the options run to the end bar a couple of key-hint lines, so a prompt
-    already answered (scrolled up, followed by output) does not count.
-    """
-    lines = [l.rstrip() for l in screen.splitlines()]
-    while lines and not lines[-1].strip():
-        lines.pop()
-    first = None
-    for i in range(len(lines) - 1, -1, -1):
-        m = OPTION.match(lines[i])
-        if m and m.group(1) == "1":
-            first = i
-            break
-    if first is None:
-        return None
-    options: list[list] = []
-    i = first
-    while i < len(lines):
-        m = OPTION.match(lines[i])
-        if m and int(m.group(1)) == len(options) + 1:
-            options.append([int(m.group(1)), m.group(2)])
-        elif options and lines[i].startswith("     ") and lines[i].strip():
-            options[-1][1] += " " + lines[i].strip()  # a long option wrapped onto the next line
-        else:
-            break
-        i += 1
-    footer = [l for l in lines[i:] if l.strip()]
-    if len(options) < 2 or len(footer) > MAX_FOOTER:
-        return None
-    q = first - 1
-    while q >= 0 and not lines[q].strip():
-        q -= 1
-    if q < 0 or not lines[q].strip().endswith("?"):
-        return None
-    question = lines[q].strip()
-    top = q - 1
-    while top >= 0 and not RULE.match(lines[top]):
-        top -= 1
-    body = lines[top + 1:q]
-    title = next((l.strip() for l in body if l.strip() and not DASHES.match(l)), "")
-    dashed = [n for n, l in enumerate(body) if DASHES.match(l)]
-    if len(dashed) >= 2:
-        detail = [l.strip() for l in body[dashed[0] + 1:dashed[1]] if l.strip()]
-    else:
-        rest = [l.strip() for l in body if l.strip() and not DASHES.match(l)]
-        detail = rest[1:]
-    return {"question": question, "title": title, "detail": detail,
-            "options": [(n, t) for n, t in options], "text": "\n".join([*body, question])}
-
 
 def choice(prompt: dict, answer: str) -> tuple[int, str] | None:
     """The option to press: the plain one-time "Yes", or the "No"."""
@@ -121,9 +62,12 @@ def choice(prompt: dict, answer: str) -> tuple[int, str] | None:
     return None
 
 
-def summary(prompt: dict) -> str:
-    """What the user is shown and what the app passes back as --expect: the command or file."""
-    return prompt["detail"][0] if prompt["detail"] else (prompt["title"] or prompt["question"])
+summary = screen.summary
+
+
+def squash(text: str) -> str:
+    """Text with every space removed: a command wrapped across lines in the box still compares."""
+    return "".join(str(text).split()).casefold()
 
 
 # --------------------------------------------------------------------------- the agent's pane
@@ -156,7 +100,24 @@ class Refused(Exception):
     pass
 
 
-def run(name: str, action: str, expect: str | None) -> dict:
+def stamp_problem(target: str) -> str:
+    """'' when this repo's tmux session is ours (stamped @repo), else why not."""
+    session = target.strip("=:")
+    shown = tmux("show-options", "-qv", "-t", target, "@repo")
+    if shown.returncode != 0:
+        return ""
+    here = str(c.main_root().resolve())
+    there = shown.stdout.strip()
+    if not there:
+        tmux("set-option", "-t", target, "@repo", here)
+        return ""
+    if there != here:
+        return (f"tmux session {session} belongs to {there}, not this repo: set a different "
+                "tmux_session in agentops/config")
+    return ""
+
+
+def run(name: str, action: str, expect: str | None, expect_digest: str | None = None) -> dict:
     session = c.tmux_session()
     target = c.tmux_target(session)
     row = c.latest_by_name(name) or {}
@@ -165,13 +126,22 @@ def run(name: str, action: str, expect: str | None) -> dict:
     pane = agent_pane(target, name)
     if not pane:
         raise Refused(f"{name} is not running in this repo's tmux session ({session})")
+    other = stamp_problem(target)
+    if other:
+        raise Refused(other)
     prompt = parse_prompt(capture(pane))
     if not prompt:
         raise Refused(f"{name} is not showing an approval prompt right now; nothing was sent")
     out = {"agent": name, "pane": pane, "question": prompt["question"], "title": prompt["title"],
-           "detail": prompt["detail"], "summary": summary(prompt),
+           "detail": prompt["detail"], "summary": summary(prompt), "digest": prompt["digest"],
+           "complete": prompt["complete"], "problem": prompt["problem"],
            "options": [f"{n}. {t}" for n, t in prompt["options"]]}
+    asked = c.read_state(row.get("session_id", "")).get("asked_command", "") if row else ""
+    if asked:
+        out["asked_command"] = asked
     if expect is not None and norm(expect) not in norm(prompt["text"]):
+        raise Refused(f"{name}'s prompt is not the one you saw (it asks: {summary(prompt)}); nothing was sent")
+    if expect_digest is not None and expect_digest != prompt["digest"]:
         raise Refused(f"{name}'s prompt is not the one you saw (it asks: {summary(prompt)}); nothing was sent")
     if action == "show":
         return {**out, "ok": True}
@@ -179,12 +149,26 @@ def run(name: str, action: str, expect: str | None) -> dict:
     if not picked:
         want = '"Yes"' if action == "approve" else '"No"'
         raise Refused(f"{name}'s prompt has no plain {want} option ({'; '.join(out['options'])}); nothing was sent")
+    if action == "approve":
+        # Decision: a yes from outside the terminal only for a prompt read whole, whose command is
+        # on screen, and which agrees with what the shell guard recorded when it asked. Rejected:
+        # approving whatever the parser found, which said yes to "Bash command" with no command.
+        if not prompt["complete"]:
+            raise Refused(f"{name}'s prompt can't be read whole ({prompt['problem']}): open its terminal; nothing was sent")
+        if not prompt["detail"]:
+            raise Refused(f"{name}'s prompt shows no command or file to approve: open its terminal; nothing was sent")
+        if asked and squash(asked) not in squash(" ".join(prompt["detail"])):
+            raise Refused(f"{name}'s screen does not show the command the guard asked about ({asked[:80]}): "
+                          "open its terminal; nothing was sent")
     # The screen may have changed since the first look (the agent moved on, a new prompt came up).
     if not same(prompt, parse_prompt(capture(pane))):
         raise Refused(f"{name}'s prompt changed while answering; nothing was sent")
     number, label = picked
-    if tmux("send-keys", "-t", pane, str(number)).returncode != 0:
-        raise Refused(f"tmux could not type into {name}'s pane")
+    sent = tmux("send-keys", "-t", pane, str(number))
+    if sent.returncode != 0:
+        why = (sent.stderr or sent.stdout).strip() or f"exit {sent.returncode}"
+        hint = " (a read-only tmux client is attached: close it and retry)" if "read-only" in why else ""
+        raise Refused(f"tmux could not type into {name}'s pane: {why}{hint}")
     cleared = False
     for _ in range(16):
         time.sleep(0.25)
@@ -197,7 +181,8 @@ def run(name: str, action: str, expect: str | None) -> dict:
         state = "working" if action == "approve" else "idle"
         c.write_state(sid, state=state, since=c.now(), **c.NOT_ASKED)
         tmux("set", "-p", "-t", pane, "@status", state)
-    c.log_message("human", name, f"[answer] {word} ({number}. {label}): {summary(prompt)}")
+    what = " / ".join(prompt["detail"][:6]) or summary(prompt)
+    c.log_message("human", name, f"[answer] {word} ({number}. {label}): {what}")
     return {**out, "ok": cleared, "sent": str(number), "chose": label, "answer": word, "cleared": cleared}
 
 
@@ -208,12 +193,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", nargs="?", choices=("approve", "deny"))
     p.add_argument("--show", action="store_true", help="print the prompt; send nothing")
     p.add_argument("--expect", help="refuse unless the prompt on screen contains this text")
+    p.add_argument("--expect-digest", help="refuse unless the whole prompt has this digest (from --show --json)")
     p.add_argument("--json", action="store_true", help="print one JSON object")
     a = p.parse_args(argv)
     if bool(a.show) == bool(a.action):
         p.error("give approve, deny or --show")
     try:
-        res = run(a.name, "show" if a.show else a.action, a.expect)
+        if a.action:
+            # Decision: only the human answers. Rejected: no caller check, which let one agent
+            # approve another's land prompt, logged as the human.
+            why = c.human_proof()
+            if why:
+                raise Refused(why)
+        res = run(a.name, "show" if a.show else a.action, a.expect, a.expect_digest)
     except Refused as e:
         if a.json:
             print(json.dumps({"ok": False, "agent": a.name, "refused": str(e)}))
@@ -228,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {res['title']}")
         for line in res["detail"]:
             print(f"    {line}")
+        if not res["complete"]:
+            print(f"  (can't be approved from here: {res['problem']})")
         for o in res["options"]:
             print(f"  {o}")
     elif res["cleared"]:

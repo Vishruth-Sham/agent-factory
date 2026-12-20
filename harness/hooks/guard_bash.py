@@ -208,6 +208,230 @@ def protected_write(segment: str) -> str:
     return ""
 
 
+
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+INTERPRETERS = re.compile(r"^(python[0-9.]*|node|perl|ruby|osascript)$")
+WRITER_PROGRAMS = {"rm", "mv", "cp", "tee", "truncate", "chmod", "chown", "ln", "install", "rsync", "dd",
+                   "touch", "mkdir", "rmdir", "unlink", "shred"}
+TMUX_READS = {"capture-pane", "capturep", "list-panes", "lsp", "list-windows", "lsw", "list-sessions", "ls",
+              "display-message", "display", "show-options", "show", "has-session", "has", "list-clients",
+              "lsc", "show-buffer", "showb", "list-buffers", "lsb", "-V"}
+TMUX_FLAG_ARGS = {"-L", "-S", "-f", "-T"}
+IDENTITY = r"(?:AGENT_[A-Z_]*|AGENTOPS_[A-Z_]*|TMUX_PANE|TMUX|AF_HOME|AF_HUMAN_TOKEN|AF_INSTALL_HOME)"
+
+
+def strip_messages(cmd: str) -> str:
+    """The command with commit/tag message text replaced by MSG, so words in a message are not
+    read as commands or flags (`git commit -m "tidy -large files"` is not `commit -a`)."""
+    out = sl.MESSAGE.sub('"MSG"', cmd)
+    pattern = re.compile(rf"(\bgit\b[^;&|\n]*?\b(?:commit|tag|merge|stash|notes)\b[^;&|\n]*?\s)"
+                         rf"(-[a-zA-Z]*m|--message)(=|\s+)(?!MSG\b){WORD}")
+    for _ in range(20):
+        new = pattern.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}MSG", out)
+        if new == out:
+            break
+        out = new
+    return out
+
+
+def inner_commands(pipelines, depth: int = 0) -> list[str]:
+    """Command strings run by a shell inside the command: `bash -c "…"`, `sh -lc '…'`, `eval …`."""
+    found = []
+    for pipeline in pipelines or []:
+        for part in pipeline:
+            words = part.words
+            for i, w in enumerate(words):
+                name = Path(w).name
+                if name in SHELLS and i + 2 < len(words) + 1:
+                    for j in range(i + 1, len(words) - 1):
+                        if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", words[j]):
+                            found.append(words[j + 1])
+                            break
+                        if not words[j].startswith("-"):
+                            break
+                if w == "eval" and (i == 0 or words[i - 1] in ("command", "builtin", "exec")):
+                    found.append(" ".join(words[i + 1:]))
+    return found
+
+
+def interpreter_code(pipelines) -> list[str]:
+    """The code of interpreter one-liners: `python3 -c "…"`, `node -e "…"`, `perl -e …`."""
+    code = []
+    for pipeline in pipelines or []:
+        for part in pipeline:
+            words = part.words
+            for i, w in enumerate(words[:-1]):
+                if INTERPRETERS.match(Path(w).name):
+                    for j in range(i + 1, len(words) - 1):
+                        if re.fullmatch(r"-[a-zA-Z]*[ceE]", words[j]):
+                            code.append(words[j + 1])
+                            break
+                    code += part.data  # a heredoc script: python3 - <<'EOF'
+    return code
+
+
+def gate_reasons(cmd: str, depth: int = 0) -> list[str]:
+    """Why this command closes a ticket (land, ticket close/done), in any spelling the guard can see;
+    [] when it does not. Fails closed: a spelling it can't follow that mentions the words asks."""
+    reasons = []
+    if runs_land(cmd):
+        reasons.append("Approval gate: land merges this ticket into main and closes it.")
+    if closes_ticket(cmd):
+        reasons.append("Approval gate: this closes a ticket (moves it to done).")
+    pipelines = sl.parse(cmd)
+    mentions = bool(re.search(r"(?<![\w./-])land(?![\w-])|bin/land", cmd)) or (
+        bool(re.search(r"\bticket\b", cmd)) and bool(re.search(r"\b(close|done)\b", cmd)))
+    if depth < 3:
+        for inner in inner_commands(pipelines):
+            reasons += gate_reasons(inner, depth + 1)
+    if mentions and not reasons:
+        dynamic = pipelines is None or any(
+            part.dyn[:1] == [True] or (part.words and sl.is_af(part.words[0]) and any(part.dyn[1:3]))
+            for p in pipelines for part in p if part.words)
+        wrapped = bool(inner_commands(pipelines)) or bool(interpreter_code(pipelines)) or bool(
+            re.search(r"\b(eval|source|xargs)\b", cmd))
+        if dynamic or wrapped:
+            reasons.append("Approval gate: this may close a ticket (land, ticket close or done inside a "
+                           "variable, eval, a nested shell or a script).")
+    return reasons
+
+
+def main_branch_reasons(cmd: str, cwd: str) -> list[str]:
+    """Asks for anything that puts commits on the main branch without land: a push to main, a merge
+    while on main, gh pr merge."""
+    main = c.config().get("main_branch") or "main"
+    reasons = []
+    for s, target in git_commands(cmd, cwd):
+        try:
+            words = shlex.split(s)
+        except ValueError:
+            words = s.split()
+        if words[:2] == ["git", "push"]:
+            opts = [w for w in words[2:] if w.startswith("-")]
+            refs = [w for w in words[2:] if not w.startswith("-")][1:]
+            dsts = [r.lstrip("+").split(":")[-1].removeprefix("refs/heads/") for r in refs]
+            if main in dsts and any(o in ("-d", "--delete") for o in opts) or f":{main}" in refs:
+                decide("deny", f"Deleting {main} on the remote is not allowed.")
+            if main in dsts or any(o in ("--all", "--mirror") for o in opts):
+                reasons.append(f"Approval gate: this pushes to {main} without land.")
+            elif not refs:
+                branch = c.git("rev-parse", "--abbrev-ref", "HEAD", cwd=target) if target else None
+                if branch is None or branch == main:
+                    reasons.append(f"Approval gate: this pushes {main} (or a branch that can't be told) without land.")
+        elif words[:2] == ["git", "merge"] and not any(w in ("--abort", "--quit") for w in words):
+            branch = c.git("rev-parse", "--abbrev-ref", "HEAD", cwd=target) if target else None
+            if branch is None or branch == main:
+                reasons.append(f"Approval gate: this merges into {main} without land.")
+    if re.search(r"\bgh\s+pr\s+merge\b", cmd) or re.search(r"\bgh\s+api\b.*/merges?\b", cmd):
+        reasons.append(f"Approval gate: this merges a pull request into {main} without land.")
+    return reasons
+
+
+def tmux_problem(cmd: str) -> str:
+    """'' unless the command drives tmux beyond reading: typing into panes, new windows, options."""
+    # Decision: agents may read tmux (capture-pane, list-*), never type into it. Rejected: no rule,
+    # which let an agent press the human's key in another agent's prompt with send-keys.
+    for m in re.finditer(r"(?<![\w-])tmux(?![\w-])", cmd):
+        rest = cmd[m.end():]
+        rest = re.split(r"(?<!\\)[;&|\n]|&&|\|\|", rest, maxsplit=1)[0]
+        if "\\;" in cmd[m.end():] or re.search(r"\s-C+\b", rest):
+            return "tmux command chains and control mode"
+        try:
+            words = shlex.split(rest)
+        except ValueError:
+            return "a tmux command it can't read"
+        i = 0
+        while i < len(words) and words[i].startswith("-") and words[i] != "-V":
+            i += 2 if words[i] in TMUX_FLAG_ARGS else 1
+        sub = words[i] if i < len(words) else "new-session"
+        if sub not in TMUX_READS:
+            return f"tmux {sub}"
+    return ""
+
+
+def identity_problem(bare: str) -> str:
+    if re.search(rf"(^|[\s;&|(`'\"])(?:export\s+|readonly\s+|declare\s+(?:-\S+\s+)*|typeset\s+(?:-\S+\s+)*)?{IDENTITY}=", bare):
+        return "setting an agent identity variable"
+    if re.search(rf"\bunset\b[^;&|\n]*\b{IDENTITY}\b", bare):
+        return "unsetting an agent identity variable"
+    if re.search(rf"\benv\b[^;&|\n]*\s(?:-u\s*|--unset[=\s]){IDENTITY}\b", bare):
+        return "env -u on an agent identity variable"
+    if re.search(r"\benv\b(\s+-\S+)*\s+(-i|--ignore-environment|-)(\s|$)", bare):
+        return "env -i (a clean environment drops the agent's identity)"
+    return ""
+
+
+def guarded_paths() -> list[str]:
+    """Path fragments no shell command of an agent session may write."""
+    home = str(c.af_home())
+    frags = [".agent-factory", home, "$AF_HOME", "${AF_HOME", "AF_INSTALL_HOME", "claude-archive"]
+    if c.identity()["role"] != "ops":
+        frags += [p.rstrip("/") for p in c.SETTINGS_PATHS]
+    for glob in c.protected_globs():
+        stem = glob.split("*", 1)[0].rstrip("/")
+        if stem:
+            frags.append(stem)
+    return [f for f in frags if f]
+
+
+def write_problem(bare: str) -> str:
+    """The guarded path a shell command writes, or ''. Reads stay allowed."""
+    frags = guarded_paths()
+    pipelines = sl.parse(bare)
+    if pipelines is None:  # can't follow it: match the text, as before
+        if WRITERS.search(bare) or re.search(r"\b(python[0-9.]*|node|perl|ruby)\b", bare):
+            return next((f for f in frags if f in bare), "")
+        return ""
+    for pipeline in pipelines:
+        for part in pipeline:
+            targets = list(part.writes)
+            words = part.words
+            if words:
+                name = Path(words[0]).name
+                if name in WRITER_PROGRAMS or (name == "sed" and any(w.startswith("-i") for w in words[1:])) \
+                        or (name == "perl" and any(re.fullmatch(r"-[a-zA-Z]*i\S*", w) for w in words[1:])) \
+                        or (name == "git" and words[1:2] in (["mv"], ["rm"], ["checkout"], ["restore"])):
+                    targets += words[1:]
+            for t in targets:
+                hit = next((f for f in frags if f in t), "")
+                if hit:
+                    return hit
+    for code in interpreter_code(pipelines):
+        if re.search(r"open\(|write|unlink|remove|rename|rmtree|replace|copy|move|>|writeFile|truncate", code):
+            hit = next((f for f in frags if f in code), "")
+            if hit:
+                return hit
+    return ""
+
+
+def commit_all(s: str) -> bool:
+    """`git commit -a` / `--all` / `-am …`, read as flags, not text inside a message."""
+    try:
+        words = shlex.split(s)
+    except ValueError:
+        words = s.split()
+    i = words.index("commit") + 1 if "commit" in words else len(words)
+    while i < len(words):
+        w = words[i]
+        if w in ("-m", "-F", "--message", "--file", "-c", "-C", "--author", "--date", "--fixup", "--squash",
+                 "--trailer", "-t", "--template"):
+            i += 2
+            continue
+        if w == "--all":
+            return True
+        if w == "--":
+            break
+        if w.startswith("-") and not w.startswith("--"):
+            letters = w[1:]
+            for ch in letters:
+                if ch == "a":
+                    return True
+                if ch in "mFcCt":
+                    break
+        i += 1
+    return False
+
+
 def check_commit(cmd: str, cwd: str) -> None:
     # 1. secrets in what is staged
     scan = HARNESS / "bin" / "secret-scan"
@@ -227,6 +451,8 @@ def check_commit(cmd: str, cwd: str) -> None:
             decide("deny", "Commit refused: agentops/ is shared state that only the lead commits "
                    f"(staged: {', '.join(shared[:5])}). Unstage it: git restore --staged agentops/")
     msg = cmd
+    if re.search(r"--amend\b", cmd) and (re.search(r"--no-edit\b", cmd) or not re.search(r"\s(-m|-F|--message|--file)\b", cmd)):
+        msg += "\n" + (c.git("log", "-1", "--format=%B", cwd=cwd or None) or "")  # the message it keeps
     m = re.search(r"(?:-F|--file)[ =](\S+)", cmd)
     if m:
         f = Path(m.group(1).strip("'\""))
@@ -256,37 +482,54 @@ def main() -> None:
         os.chdir(cwd)  # the repo (config, ticket prefix) is found from the session's folder
     if not cmd:
         return
-    flat = " ".join(without_git_globals(cmd).split())
+    bare = strip_messages(cmd)  # message text is not commands or flags
+    flat = " ".join(without_git_globals(bare).split())
 
-    # ---- secrets
-    if re.search(r"(^|[\s/'\"=<])\.env(\s|$|['\";|&)])", cmd) and not re.search(r"\.env\.example", cmd):
-        if not re.search(r"^\s*(git\s+(check-ignore|status|ls-files))", cmd):
-            decide("deny", "Secrets: commands that touch .env are blocked for agent sessions "
+    # ---- secrets: every .env* file except .env.example, and the human token
+    for m in re.finditer(r"(^|[\s/'\"=<(,])\.env([\w.*-]*)", bare):
+        if m.group(2) != ".example" and not re.search(r"^\s*(git\s+(check-ignore|status|ls-files))", bare):
+            decide("deny", "Secrets: commands that touch .env files are blocked for agent sessions "
                            "(they would put values in the transcript). Run it yourself, or have code "
                            "read the file at runtime.")
+    if re.search(r"human-token|AF_HUMAN_TOKEN", bare):
+        decide("deny", "The human token is for the Mac app only; agent sessions never read it.")
     if re.search(r"\b(printenv|env)\b\s*($|\|)", flat) or re.search(r"\bset\s*\|", flat):
         decide("deny", "Printing the whole environment can leak secrets into the transcript.")
+
+    # ---- identity and the human's controls
+    who = identity_problem(bare)
+    if who:
+        decide("deny", f"Sessions can't change who they are ({who}). Your identity comes from af agent.")
+    if re.search(r"(?<![\w-])answer(?![\w-])", bare) and re.search(r"(?<![\w-])af(?![\w-])|bin/answer", bare):
+        decide("deny", "Only the human answers approval prompts (af answer is for the Mac app and the "
+                       "human's own terminal).")
+    driving = tmux_problem(bare)
+    if driving:
+        decide("deny", f"Agent sessions may read tmux, not drive it ({driving}). To reach another "
+                       "session use af msg; to start one, af agent start.")
 
     fake = fake_af(cmd)
     if fake:
         decide("deny", f"{fake} is not agent-factory. Run agent-factory as plain `af` (it is on your PATH).")
 
+    # ---- protected paths, team settings and agent-factory itself, through the shell
+    touched = write_problem(bare)
+    if touched:
+        decide("deny", f"{touched} is protected (protected globs, the team's settings in agentops/, or "
+                       "agent-factory itself): agent sessions never change it from the shell (rules.md rule 2).")
+
     reasons: list[str] = []  # every reason to ask, shown together
     unknown_commit = False
-    for s, target in git_commands(cmd, cwd):
+    for s, target in git_commands(bare, cwd):
         # ---- staging by path
-        if re.match(r"git\s+add\s+(.*\s)?(-A|--all|-u|--update|\.|\*|:/)(\s|$)", s):
-            decide("deny", "Stage by path: `git add <path>…`, never -A / . / -u (CLAUDE.md rule 4).")
-        if re.match(r"git\s+commit\b", s) and re.search(r"\s-[a-zA-Z]*a[a-zA-Z]*\b|\s--all\b", s):
-            decide("deny", "No `git commit -a`: stage by path first (CLAUDE.md rule 4).")
+        if re.match(r"git\s+add\s+(.*\s)?(-A|--all|-u|--update|\./?|\*|:/)(\s|$)", s):
+            decide("deny", "Stage by path: `git add <path>…`, never -A / . / -u (rules.md rule 4).")
+        if re.match(r"git\s+commit\b", s) and commit_all(s):
+            decide("deny", "No `git commit -a`: stage by path first (rules.md rule 4).")
         # ---- test evidence
         if re.search(TEST_RUNNERS, s) and re.search(r"\|\s*(tail|head)\b", s):
             decide("deny", "Never verify a suite through | tail or | head: the executed count must be "
-                           "visible. Use af verify -- <command> (CLAUDE.md rule 5).")
-        # ---- protected paths through the shell (accident catcher: the edit guard covers Edit/Write)
-        touched = protected_write(s)
-        if touched:
-            decide("deny", f"{touched} is a protected path (agentops/config): never modified (CLAUDE.md rule 2).")
+                           "visible. Use af verify -- <command> (rules.md rule 5).")
         # ---- force push
         if re.match(r"git\s+push\b", s) and re.search(r"\s(-f|--force|--force-with-lease)\b|\s\+\S", s):
             decide("deny", "Force push is not allowed.")
@@ -298,18 +541,19 @@ def main() -> None:
         decide("deny", "Can't tell which folder this commits in, so its staged changes can't be scanned. "
                        "Write the folder out instead of using a variable.")
 
-    # ---- closing a ticket: the only ask
+    # ---- closing a ticket, and putting commits on main some other way
     # Decision: one approval per ticket. A real land run merges and closes the ticket, so it asks
-    # once; a dry run does not. git merge, gh pr merge and pushes are left to the lead under CLAUDE.md.
-    if runs_land(cmd):
-        reasons.append("Approval gate: land merges this ticket into main and closes it.")
-    if closes_ticket(cmd):
-        reasons.append("Approval gate: this closes a ticket (moves it to done).")
-    if reasons and codex():
+    # once; a dry run does not. Other ways onto main (a push to main, a merge on main, gh pr merge)
+    # ask too, so land's prompt can't be skipped by pushing first.
+    gates = gate_reasons(bare)
+    reasons += gates
+    reasons += main_branch_reasons(bare, cwd)
+    if gates and codex():
         spelled = codex_gate(cmd)
         if spelled:
             decide("deny", " | ".join(dict.fromkeys(reasons)) + "\n" + spelled)
-        return  # Codex's prompt rule asks the human; PermissionRequest marks the session waiting
+        if len(reasons) == len(gates):
+            return  # Codex's prompt rule asks the human; PermissionRequest marks the session waiting
     if reasons:
         mark_waiting(data, " | ".join(dict.fromkeys(reasons)))
         decide("ask", " | ".join(dict.fromkeys(reasons)))

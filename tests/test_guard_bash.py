@@ -65,9 +65,17 @@ class GuardBash(unittest.TestCase):
     def test_reading_protected_paths_is_allowed(self):
         self.expect("allow", "cat vendor/x.py", "grep -rn foo vendor", "git diff vendor/x.py")
 
-    def test_merges_on_main_do_not_ask(self):
-        self.expect("allow", "git merge wt/x", "git merge-tree --write-tree main abc", "git rebase wt/x",
-                    "git cherry-pick abc", "gh pr merge 3 --merge", 'git -C "$M" merge wt/x', cwd=self.main)
+    def test_merges_onto_main_ask(self):
+        # Review finding 4: putting commits on main without land asks the human too.
+        self.expect("ask", "git merge wt/x", "gh pr merge 3 --merge", 'git -C "$M" merge wt/x',
+                    "git push origin main", "git push origin HEAD:main", "git push", cwd=self.main)
+        self.expect("ask", "git push origin HEAD:main", "git push origin wt/x:refs/heads/main", "git push --all")
+        self.expect("allow", "git merge-tree --write-tree main abc", "git rebase wt/x", "git cherry-pick abc",
+                    cwd=self.main)
+        self.expect("allow", "git merge main", "git push origin wt/x")
+
+    def test_deleting_main_is_refused(self):
+        self.expect("deny", "git push origin :main", "git push --delete origin main", "git push -d origin main")
 
     def test_closing_a_ticket_asks(self):
         self.expect("ask", "af ticket move AF-1 done", "af ticket close AF-1 --sha abc", "cd /x && af ticket close AF-1",
@@ -95,7 +103,8 @@ class GuardBash(unittest.TestCase):
         self.expect("ask", "af land AF-1", "cd /x && af land AF-1", f"'{HARNESS}/bin/af' land AF-1",
                     "X=1 af land AF-1", "python3 -I af land AF-1")
         self.expect("ask", "agentops/bin/land AF-1", '"/a b/agentops/bin/land" AF-1',
-                    "cd /x && python3 -I agentops/bin/land AF-1", "AGENT_NAME=x ./land AF-1")
+                    "cd /x && python3 -I agentops/bin/land AF-1")
+        self.expect("deny", "AGENT_NAME=x ./land AF-1")  # an identity override is refused outright
 
     def test_dry_run_and_reading_land_are_allowed(self):
         self.expect("allow", "af land AF-1 --dry-run", f"'{HARNESS}/bin/af' land AF-1 --dry-run", "af help land")
@@ -142,6 +151,52 @@ class GuardBash(unittest.TestCase):
 
     def test_read_only_git_still_allowed(self):
         self.expect("allow", "git -C /x status", 'git -C "$M" log --oneline -3')
+
+
+class ReviewFindings(GuardBash):
+    """The spellings the 20 Dec review found getting past the guard."""
+
+    def test_other_spellings_of_land_and_close_ask(self):
+        self.expect_gate('bash -c "af land AF-001"', "sh -c 'af land AF-001'", 'eval "af land AF-001"',
+                         "A=af; $A land AF-001", "T=ticket; af $T close AF-001",
+                         'zsh -lc "af ticket close AF-1 --sha abc"',
+                         "python3 -c \"import subprocess; subprocess.run(['af','land','AF-1'])\"")
+
+    def test_answering_and_driving_tmux_are_refused(self):
+        self.expect("deny", "af answer lead approve", "tmux send-keys -t %3 1", "tmux paste-buffer -t %3",
+                    "tmux -L x send-keys -t %3 Enter", "tmux new-window 'af answer lead approve'",
+                    "tmux capture-pane -p \\; send-keys 1", "tmux", "tmux -C attach")
+        self.expect("allow", "tmux capture-pane -p -t %3", "tmux list-panes -a", "tmux ls")
+
+    def test_identity_overrides_are_refused(self):
+        self.expect("deny", "AGENT_NAME= af msg eng-x hi", "env -u AGENT_NAME af msg eng-x hi",
+                    "unset AGENT_NAME; af msg eng-x hi", "export AGENT_ROLE=lead", "env -i af land AF-1",
+                    "TMUX_PANE= af msg x y", "AGENTOPS_TMUX_SESSION=other af msg x y")
+
+    def test_the_human_token_is_never_read(self):
+        self.expect("deny", "cat ~/.agent-factory/human-token", "echo $AF_HUMAN_TOKEN")
+
+    def test_settings_and_agent_factory_are_not_written_from_the_shell(self):
+        cwd = str(ROOT)
+        self.expect("deny", "echo x >> agentops/ownership.tsv", "sed -i s/a/b/ agentops/config",
+                    "cp /tmp/r agentops/roles.tsv", "rm -rf ~/.agent-factory",
+                    "sed -i s/deny/allow/ ~/.agent-factory/current/hooks/guard_bash.py",
+                    "python3 -c \"open('vendor/x.py','w').write('x')\"", cwd=cwd)
+        self.expect("allow", "cat agentops/config", "grep eng agentops/ownership.tsv", cwd=cwd)
+
+    def test_every_env_file_is_secret(self):
+        self.expect("deny", "cat .env.local", "cat .env.production", "grep KEY .env*",
+                    "python3 -c \"print(open('.env').read())\"")
+        self.expect("allow", "cat .env.example")
+
+    def test_message_text_is_not_read_as_flags(self):
+        cwd = str(ROOT)
+        self.expect("allow", 'git commit -m "tidy -large files"', cwd=cwd)
+        self.expect("allow", 'git commit -m "Move parser out of vendor -> src/parser"', cwd=cwd)
+        self.expect("deny", "git commit -am x", "git commit -a -m x", "git commit --all -m x", cwd=cwd)
+
+    def test_git_add_dot_slash_is_refused(self):
+        self.expect("deny", "git add ./", "git add .")
 
 
 if __name__ == "__main__":

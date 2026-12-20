@@ -82,8 +82,14 @@ def tracked(root: Path, rel: str) -> bool:
 
 
 def session_name(root: Path) -> str:
-    """A tmux session name for this repo's team: agents-<folder>, in characters tmux accepts."""
-    return "agents-" + (re.sub(r"[^A-Za-z0-9_-]+", "-", root.name).strip("-") or "repo")
+    """A tmux session name for this repo's team: agents-<folder>-<4 hex of its path>, in characters
+    tmux accepts."""
+    # Decision: a short hash of the absolute path, so two repos with the same folder name (two
+    # clones of `web`) get different sessions. Rejected: the folder name alone, which put both
+    # teams in one session where af answer and af msg reached the other repo's agents.
+    import hashlib
+    tag = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:4]
+    return "agents-" + (re.sub(r"[^A-Za-z0-9_-]+", "-", root.name).strip("-") or "repo") + "-" + tag
 
 
 class Plan:

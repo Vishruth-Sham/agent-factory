@@ -4,7 +4,7 @@
   transcripts check      reconcile ~/.claude/projects and ~/.codex/sessions against sessions.tsv
                          and commit trailers
   transcripts backup     sync matched folders into claude-code-transcripts/ (gitignored) and
-                         ~/claude-archive/<repo>/ — adds and updates, never deletes
+                         ~/claude-archive/<repo>-<hash>/ — adds and updates, never deletes
   transcripts collect    archive: check (must be clean), final sync, MANIFEST.tsv with sha256,
                          secret scan. It does NOT commit; you do that once, after reading the output.
 
@@ -94,12 +94,24 @@ def codex_meta(path: Path) -> dict:
     return meta
 
 
-def find() -> list[dict]:
+def encoded(path: Path) -> str:
+    """The folder name Claude Code gives a project under ~/.claude/projects: the path with every
+    character but letters and digits replaced by `-`."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def find(quick: bool = False) -> list[dict]:
+    """This project's transcripts. quick: open only the folders under ~/.claude/projects whose
+    name is one of this project's folders (what backup needs)."""
+    # Decision: backup (run at every SessionEnd and land) skips other projects' folders by name and
+    # still checks the cwd inside each transcript it opens. Rejected: opening every transcript on
+    # the machine each time, which grew with all history.
     rts = roots()
     found = []
+    prefixes = tuple(encoded(r) for r in rts)
     if PROJECTS.exists():
         for folder in PROJECTS.iterdir():
-            if not folder.is_dir():
+            if not folder.is_dir() or (quick and not encoded(Path(folder.name)).startswith(prefixes)):
                 continue
             for f in folder.glob("*.jsonl"):
                 meta = transcript_meta(f)
@@ -175,11 +187,18 @@ def sync(found: list[dict], dest: Path) -> int:
     return copied
 
 
+def archive_dir(root: Path) -> Path:
+    """~/claude-archive/<folder>-<4 hex of the path>: two repos with one folder name don't mix."""
+    import hashlib
+    tag = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:4]
+    return Path.home() / "claude-archive" / f"{root.name}-{tag}"
+
+
 def cmd_backup(a) -> int:
-    found = find()
+    found = find(quick=True)
     root = c.main_root()
     n1 = sync(found, root / "claude-code-transcripts")
-    archive = Path.home() / "claude-archive" / root.name
+    archive = archive_dir(root)
     n2 = sync(found, archive)
     (c.state_dir() / ".transcripts-sync").write_text(c.now())
     print(f"backup: {len(found)} transcripts; {n1} file(s) updated in claude-code-transcripts/, "

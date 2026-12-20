@@ -60,7 +60,7 @@ class AskedCommand(Project):
                          ("af ticket close AF-3 --sha abc", "AF-3"))
 
     def test_cleared_once_the_session_moves_on(self):
-        for event, runtime, extra in (("PreToolUse", "claude", {"tool_use_id": "t9"}),
+        for event, runtime, extra in (("PostToolUse", "claude", {}),
                                       ("PostToolUse", "codex", {}),
                                       ("Stop", "claude", {"transcript_path": ""}),
                                       ("Interrupt", "codex", {})):
@@ -69,6 +69,14 @@ class AskedCommand(Project):
             self.run_hook("session_events.py", event, runtime=runtime, payload=self.payload("ls", **extra))
             st = self.state()
             self.assertEqual((st["asked_command"], st["asked_ticket"], st["asked_tool"]), ("", "", ""), event)
+
+    def test_another_calls_hooks_leave_it_waiting(self):
+        # Claude Code may run hooks of other calls while the prompt is up: only the asked call's
+        # PostToolUse (or the answer, or Stop) clears it, so af msg never types into the prompt.
+        self.run_hook("guard_bash.py", payload=self.payload("af land AF-12"))
+        for event in ("PreToolUse", "PostToolUse"):
+            self.run_hook("session_events.py", event, payload=self.payload("ls", tool_use_id="t9"))
+            self.assertEqual(self.state()["state"], "waiting for you", event)
 
     def test_the_asked_call_itself_leaves_it_waiting(self):
         self.run_hook("guard_bash.py", payload=self.payload("af land AF-12"))
@@ -87,7 +95,7 @@ class TmuxSession(Project):
             return common.tmux_session()
 
     def test_config_names_it_and_the_environment_overrides(self):
-        self.assertEqual(self.session(), "agents-project")  # af init names it after the folder
+        self.assertRegex(self.session(), r"^agents-project-[0-9a-f]{4}$")  # af init: folder + path hash
         cfg = self.main / "agentops" / "config"
         cfg.write_text(re.sub(r"(?m)^tmux_session = .*$", "tmux_session = agents-shop", cfg.read_text()))
         self.assertEqual(self.session(), "agents-shop")
@@ -129,7 +137,12 @@ class InstallNamesTheSession(unittest.TestCase):
 
     def test_a_new_install_gets_a_session_of_its_own(self):
         repo, _ = self.install("my.shop app")
-        self.assertEqual(self.value(repo), "agents-my-shop-app")
+        self.assertRegex(self.value(repo), r"^agents-my-shop-app-[0-9a-f]{4}$")
+
+    def test_two_repos_with_the_same_folder_name_get_different_sessions(self):
+        a, _ = self.install("web")
+        b, _ = self.install("web")
+        self.assertNotEqual(self.value(a), self.value(b))
 
     def test_an_explicit_name_and_a_second_init_that_keeps_it(self):
         repo, _ = self.install("shop", "--tmux-session", "team-shop")

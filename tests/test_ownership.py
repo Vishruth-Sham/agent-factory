@@ -33,8 +33,17 @@ class Ownership(unittest.TestCase):
 
     def test_no_edit_asks(self):
         self.expect("allow", ["lead", "eng-api", "ops"],
-                    [".claude/ownership.tsv", ".claude/hooks/guard_ownership.py",
-                     "af land", "CLAUDE.md", "src/app/server.py"])
+                    [".claude/hooks/guard_ownership.py", "af land", "CLAUDE.md", "src/app/server.py"])
+
+    def test_team_settings_are_for_ops_only(self):
+        settings = ["agentops/config", "agentops/ownership.tsv", "agentops/roles.tsv", "agentops/state/x.json",
+                    ".claude/ownership.tsv", ".worktrees/eng-api/agentops/ownership.tsv"]
+        self.expect("deny", ["lead", "eng-api"], settings)
+        self.expect("allow", ["ops"], settings[:3])
+
+    def test_a_worktree_path_gets_the_same_rules(self):
+        self.expect("deny", ["lead"], [".worktrees/eng-api/vendor/lib.py", ".worktrees/eng-api/.env"])
+        self.expect("allow", ["lead"], [".worktrees/eng-api/src/app/server.py"])
 
     def test_protected_paths_are_refused_to_everyone(self):
         self.expect("deny", ["lead", "ops", "eng-api"], ["vendor/lib.py", "vendor/deep/er/x.js"])
