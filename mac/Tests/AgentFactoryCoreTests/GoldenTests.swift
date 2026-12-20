@@ -210,4 +210,12 @@ struct Golden {
 @Test func repoSetup() {
     #expect(RepoSetup.of(Golden.repo) == .ready)
     #expect(RepoSetup.of(URL(fileURLWithPath: "/nonexistent")) == .notSetUp)
+    // an old install needs `af migrate` until it writes format = 2; an edited bin/agent it kept then stays
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("af-old-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try? FileManager.default.createDirectory(at: dir.appendingPathComponent("agentops/bin"), withIntermediateDirectories: true)
+    try? "#!/bin/sh\n".write(to: dir.appendingPathComponent("agentops/bin/agent"), atomically: true, encoding: .utf8)
+    #expect(RepoSetup.of(dir) == .oldInstall)
+    try? "ticket_prefix = ABC\nformat = 2 # set by af migrate\n".write(to: dir.appendingPathComponent("agentops/config"), atomically: true, encoding: .utf8)
+    #expect(RepoSetup.of(dir) == .ready)
 }

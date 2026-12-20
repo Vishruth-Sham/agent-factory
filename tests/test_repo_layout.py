@@ -225,6 +225,51 @@ class Migrate(unittest.TestCase):
         self.assertTrue((self.repo / "agentops" / "bin" / "agent").exists())
 
 
+class MigrateBeforeConfig(unittest.TestCase):
+    """An install older than agentops/config (config.tsv, or no settings file at all), with an
+    edited agentops/bin/agent: migrate takes it, writes the config, and the repo then counts as set up."""
+
+    def old_repo(self, config_tsv: bool) -> Path:
+        repo = new_repo(self)
+        (repo / "agentops" / "bin").mkdir(parents=True)
+        (repo / "agentops" / "bin" / "agent").write_text("#!/bin/sh\n# our own edit\n")
+        (repo / "agentops" / "roles.tsv").write_text("lead opus high no claude\n")
+        (repo / "agentops" / "tickets").mkdir()
+        for n in (1, 2):
+            (repo / "agentops" / "tickets" / f"ABC-00{n}-x.md").write_text(f"key: ABC-00{n}\n---\nbody\n")
+        if config_tsv:
+            (repo / "agentops" / "config.tsv").write_text("# key\tvalue\nticket_prefix\tTASK\n")
+        return repo
+
+    def migrate(self, repo, *args):
+        r = subprocess.run([sys.executable, str(BIN / "migrate"), str(repo), *args], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_prefix_from_the_tickets(self):
+        repo = self.old_repo(config_tsv=False)
+        self.assertTrue(c.old_install(repo))
+        self.assertIn("add       agentops/config", self.migrate(repo, "--dry-run"))
+        self.assertFalse((repo / "agentops" / "config").exists())
+        out = self.migrate(repo)
+        self.assertIn("agentops/bin/agent", out.split("kept,")[1])
+        config = (repo / "agentops" / "config").read_text()
+        self.assertIn("ticket_prefix = ABC", config)
+        self.assertIn(f"format = {c.FORMAT}", config)
+        self.assertIn("tmux_session = agents-shop", config)
+        self.assertTrue((repo / "docs" / "decisions" / "README.md").exists())
+        self.assertFalse(c.old_install(repo))  # the edited leftover no longer blocks the team
+        self.assertIn("nothing to do", self.migrate(repo))
+        with mock.patch.dict(os.environ, {"AGENTOPS_MAIN": str(repo)}):
+            self.assertEqual([t["key"] for t in c.all_tickets()], ["ABC-001", "ABC-002"])
+
+    def test_prefix_from_config_tsv(self):
+        repo = self.old_repo(config_tsv=True)
+        self.migrate(repo)
+        self.assertIn("ticket_prefix = TASK", (repo / "agentops" / "config").read_text())
+        self.assertFalse((repo / "agentops" / "config.tsv").exists())
+
+
 class Format(unittest.TestCase):
     def test_a_newer_repo_is_refused(self):
         repo = new_repo(self)

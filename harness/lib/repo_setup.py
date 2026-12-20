@@ -171,6 +171,23 @@ def init(root: Path, prefix: str | None = None, protected: str | None = None,
 
 # --------------------------------------------------------------------------- migrate
 
+def old_prefix(root: Path) -> str:
+    """The ticket prefix of an install older than agentops/config: config.tsv's ticket_prefix,
+    else the prefix most ticket files carry, else empty (the template's default stays)."""
+    old = root / "agentops" / "config.tsv"
+    if old.exists():
+        for line in old.read_text().splitlines():
+            parts = line.split("#", 1)[0].split()
+            if len(parts) >= 2 and parts[0] == "ticket_prefix":
+                return parts[1].upper()
+    counts: dict[str, int] = {}
+    for f in (root / "agentops" / "tickets").glob("*-*.md"):
+        m = re.match(r"([A-Za-z][A-Za-z0-9]*)-\d+", f.name)
+        if m:
+            counts[m.group(1).upper()] = counts.get(m.group(1).upper(), 0) + 1
+    return max(counts, key=counts.get) if counts else ""
+
+
 def team_running(root: Path) -> list[str]:
     """Sessions of this repo that are still running (live pid in their state file), by name."""
     import sys
@@ -298,7 +315,18 @@ def migrate(root: Path, dry: bool = False) -> Plan:
     if (root / ".claude" / "ownership.tsv").exists() and not (root / "agentops" / "ownership.tsv").exists():
         plan.move(".claude/ownership.tsv", "agentops/ownership.tsv")
     config = root / "agentops" / "config"
-    if config.exists():
+    if not config.exists():
+        # installs older than agentops/config: config.tsv, or nothing (the prefix lives in the
+        # ticket keys). Without this file every ticket would read as another project's.
+        text = (TEMPLATE / "agentops" / "config").read_text()
+        prefix = old_prefix(root)
+        if prefix:
+            text = set_config(text, "ticket_prefix", prefix)
+        text = set_config(text, "tmux_session", session_name(root))
+        plan.write("agentops/config", text, "add")
+        if (root / "agentops" / "config.tsv").exists():
+            plan.remove("agentops/config.tsv")
+    else:
         text = config.read_text()
         import sys
         sys.path.insert(0, str(HARNESS / "lib"))
@@ -306,6 +334,14 @@ def migrate(root: Path, dry: bool = False) -> Plan:
         new = set_config(text, "format", str(c.FORMAT))
         if new != text:
             plan.write("agentops/config", new, "update")
+
+    # settings files and record folders the old install never had (none is ever overwritten)
+    for src in sorted(TEMPLATE.rglob("*")):
+        rel = src.relative_to(TEMPLATE).as_posix()
+        moved = rel == "agentops/ownership.tsv" and (root / ".claude" / "ownership.tsv").exists()
+        if src.is_file() and "__pycache__" not in rel and rel != "agentops/config" and not moved \
+                and not (root / rel).exists():
+            plan.copy(src, rel)
 
     # 5. the registry: absolute paths move to the gitignored sessions.local.tsv
     if needs_split(root):

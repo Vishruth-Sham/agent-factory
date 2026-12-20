@@ -31,7 +31,7 @@ def main() -> int:
     root = rs.main_checkout(Path(a.repo).expanduser().resolve())
     if root is None:
         p.error(f"{a.repo} is not a git repository")
-    if not (root / "agentops" / "config").exists():
+    if not any((root / m).exists() for m in ("agentops/config", "agentops/roles.tsv", "agentops/bin", ".claude/hooks/run")):
         p.error(f"{root} is not set up for agent-factory: run `af init {a.repo}`")
     running = rs.team_running(root)
     if running and not a.dry_run:

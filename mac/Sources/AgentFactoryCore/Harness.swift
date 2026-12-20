@@ -56,8 +56,22 @@ public enum RepoSetup: Equatable, Sendable {
 
     public static func of(_ root: URL) -> RepoSetup {
         let fm = FileManager.default
-        if fm.fileExists(atPath: root.appendingPathComponent("agentops/bin/agent").path) { return .oldInstall }
+        if isOldInstall(root) { return .oldInstall }
         if fm.fileExists(atPath: root.appendingPathComponent("agentops/config").path) { return .ready }
         return .notSetUp
+    }
+
+    /// agentops/bin/agent is there and `af migrate` has not run (it writes `format = 2`). Migrate keeps
+    /// an edited bin/agent for the team to delete; that leftover is not an old install.
+    public static func isOldInstall(_ root: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: root.appendingPathComponent("agentops/bin/agent").path)
+        else { return false }
+        let text = (try? String(contentsOf: root.appendingPathComponent("agentops/config"), encoding: .utf8)) ?? ""
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+                .split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, parts[0] == "format", let n = Int(parts[1]) { return n < 2 }
+        }
+        return true
     }
 }

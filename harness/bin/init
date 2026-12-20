@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import repo_setup as rs  # noqa: E402
+import agentops_common as c  # noqa: E402
 
 
 def main() -> int:
@@ -34,7 +35,7 @@ def main() -> int:
     root = rs.main_checkout(Path(a.repo).expanduser().resolve())
     if root is None:
         p.error(f"{a.repo} is not a git repository (run `git init` there first)")
-    if (root / "agentops" / "bin" / "agent").exists():
+    if c.old_install(root):
         p.error(f"{root} has an old in-repo install: run `af migrate {a.repo}` instead")
     plan = rs.init(root, a.prefix, a.protected, a.tmux_session, a.dry_run)
     print("\n".join(plan.lines) if plan.lines else f"nothing to do: {root} is already set up")

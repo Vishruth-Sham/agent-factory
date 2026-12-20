@@ -149,8 +149,16 @@ def is_setup(root: Path | None = None) -> bool:
 
 
 def old_install(root: Path | None = None) -> bool:
-    """An install from before the code moved out: agent-factory's code is still inside the repo."""
-    return ((root or main_root()) / "agentops" / "bin" / "agent").exists()
+    """An install from before the code moved out: agent-factory's code is still inside the repo and
+    `af migrate` has not run. Migrate writes format = 2 and may keep an edited agentops/bin/agent
+    for the team to delete; that leftover is no longer an old install."""
+    root = root or main_root()
+    if not (root / "agentops" / "bin" / "agent").exists():
+        return False
+    config = root / "agentops" / "config"
+    text = config.read_text() if config.exists() else ""
+    m = re.search(r"(?m)^\s*format\s*=\s*(\d+)", text)
+    return not m or int(m.group(1)) < FORMAT
 
 
 def repo_format() -> int:

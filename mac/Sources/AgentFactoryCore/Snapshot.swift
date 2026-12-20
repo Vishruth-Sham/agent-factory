@@ -70,7 +70,7 @@ public final class SnapshotLoader: @unchecked Sendable {
         var s = RepoSnapshot(root: root)
         let ao = s.agentops
         s.harnessInstalled = fm.fileExists(atPath: ao.appendingPathComponent("config").path)
-        s.oldInstall = fm.fileExists(atPath: ao.appendingPathComponent("bin/agent").path)
+        s.oldInstall = RepoSetup.isOldInstall(root)
         s.hasMsg = Harness.isInstalled() || fm.fileExists(atPath: ao.appendingPathComponent("bin/msg").path)
         s.config = cached(ao.appendingPathComponent("config"), HarnessConfig.parse)
         s.roles = cached(ao.appendingPathComponent("roles.tsv"), Roles.parse)
