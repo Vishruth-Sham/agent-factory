@@ -341,6 +341,7 @@ struct NeedsYouCard: View {
                     Text("\(s.displayName) asks to land a ticket").font(Theme.body.weight(.medium))
                 }
                 Text(String(s.lastAction.prefix(90))).font(Theme.small).foregroundStyle(.secondary)
+                AnswerBar(repo: repo, s: s)
                 if let p = repo.pane(for: s.name), let t = repo.tmux {
                     PanePreview(text: t.capture(p.paneId, lines: 14)).frame(height: 150).clipShape(RoundedRectangle(cornerRadius: 6))
                 }

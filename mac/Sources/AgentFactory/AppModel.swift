@@ -221,7 +221,6 @@ final class Prefs {
     var notify: [String: Bool] { didSet { d.set(notify, forKey: "notify") } }
     var terminalFontSize: Double { didSet { d.set(terminalFontSize, forKey: "termFont") } }
     var typeAutoReturnMinutes: Int { didSet { d.set(typeAutoReturnMinutes, forKey: "typeReturn") } }
-    var oneClickApprovals: Bool { didSet { d.set(oneClickApprovals, forKey: "oneClick") } }
     var showMenuBar: Bool { didSet { d.set(showMenuBar, forKey: "menuBar") } }
     /// Show Overview, Teams and Assign in the sidebar too (the redesign folds them into Agents and Board).
     var classicScreens: Bool { didSet { d.set(classicScreens, forKey: "classicScreens") } }
@@ -236,7 +235,6 @@ final class Prefs {
             ?? ["needs you": true, "crashed": true, "merged": true, "notes": true, "stale": false, "blocked": false, "untriaged": false]
         terminalFontSize = d.object(forKey: "termFont") as? Double ?? 12
         typeAutoReturnMinutes = d.object(forKey: "typeReturn") as? Int ?? 5
-        oneClickApprovals = d.bool(forKey: "oneClick")
         showMenuBar = d.object(forKey: "menuBar") as? Bool ?? true
         classicScreens = d.bool(forKey: "classicScreens")
     }

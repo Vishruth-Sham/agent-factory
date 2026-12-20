@@ -56,7 +56,12 @@ struct AppCommands: Commands {
         }
         CommandMenu("Go") {
             ForEach(Array(Screen.allCases.enumerated()), id: \.element) { i, s in
-                Button(s.rawValue) { app.open(s) }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
+                // ⌘1…⌘9 for the first nine; a tenth screen gets none ("10" is not one key and traps in Character)
+                if i < 9 {
+                    Button(s.rawValue) { app.open(s) }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
+                } else {
+                    Button(s.rawValue) { app.open(s) }
+                }
             }
             Divider()
             Button("Search") { app.showSearch = true }.keyboardShortcut("k")

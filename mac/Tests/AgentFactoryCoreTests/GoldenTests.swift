@@ -219,3 +219,14 @@ struct Golden {
     try? "ticket_prefix = ABC\nformat = 2 # set by af migrate\n".write(to: dir.appendingPathComponent("agentops/config"), atomically: true, encoding: .utf8)
     #expect(RepoSetup.of(dir) == .ready)
 }
+
+@Test func answerCommand() {
+    #expect(HarnessCommand.answerShow("eng-1").args == ["eng-1", "--show", "--json"])
+    #expect(HarnessCommand.answer("eng-1", approve: false, expect: "touch x").args == ["eng-1", "deny", "--expect", "touch x", "--json"])
+    let shown = ProcessResult(code: 0, out: #"{"agent": "eng-1", "pane": "%2", "question": "Do you want to proceed?", "title": "Bash command", "detail": ["touch x"], "summary": "touch x", "options": ["1. Yes", "2. No"], "ok": true}"# + "\n", err: "")
+    let r = AnswerResult.from(shown)
+    #expect(r?.ok == true && r?.summary == "touch x" && r?.oneLine == "Bash command · touch x")
+    let refused = ProcessResult(code: 1, out: #"{"ok": false, "agent": "eng-1", "refused": "eng-1 is not showing an approval prompt right now; nothing was sent"}"#, err: "")
+    #expect(AnswerResult.from(refused)?.refused?.contains("not showing") == true)
+    #expect(AnswerResult.from(ProcessResult(code: 2, out: "", err: "usage")) == nil)
+}

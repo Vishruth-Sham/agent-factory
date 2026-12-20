@@ -115,6 +115,12 @@ public struct HarnessCommand: Equatable, Sendable, Identifiable {
     public static func msg(_ to: String, _ text: String, ticket: String? = nil) -> HarnessCommand {
         HarnessCommand("msg", [to] + (ticket.flatMap { $0.isEmpty ? nil : ["--ticket", $0] } ?? []) + ["--file", "-"], stdin: text)
     }
+    /// `af answer <name> --show --json`: the approval prompt the agent shows right now; sends nothing.
+    public static func answerShow(_ name: String) -> HarnessCommand { HarnessCommand("answer", [name, "--show", "--json"]) }
+    /// `af answer <name> approve|deny --expect <what the user saw> --json`.
+    public static func answer(_ name: String, approve: Bool, expect: String?) -> HarnessCommand {
+        HarnessCommand("answer", [name, approve ? "approve" : "deny"] + (expect.map { ["--expect", $0] } ?? []) + ["--json"])
+    }
     public static func noteAdd(_ text: String, ticket: String? = nil) -> HarnessCommand {
         HarnessCommand("note", ["add", "--file", "-"] + (ticket.flatMap { $0.isEmpty ? nil : ["--ticket", $0] } ?? []), stdin: text)
     }
@@ -129,6 +135,35 @@ public enum Delivery: Equatable, Sendable {
     public static func from(_ r: ProcessResult) -> Delivery {
         guard r.ok else { return .failed((r.err.isEmpty ? r.out : r.err).trimmed) }
         return r.out.contains("queued") ? .queued : .delivered
+    }
+}
+
+/// What `af answer --json` printed: the prompt on screen, and what was sent (or why nothing was).
+public struct AnswerResult: Decodable, Equatable, Sendable {
+    public var ok: Bool
+    public var refused: String?
+    public var question: String?
+    public var title: String?
+    public var detail: [String]?
+    public var summary: String?
+    public var options: [String]?
+    public var sent: String?
+    public var chose: String?
+    public var answer: String?
+    public var cleared: Bool?
+
+    public init(refused: String) { ok = false; self.refused = refused }
+
+    /// Nil when the command printed no JSON (an old harness without `answer`, or a crash).
+    public static func from(_ r: ProcessResult) -> AnswerResult? {
+        guard let line = r.out.split(separator: "\n").last(where: { $0.hasPrefix("{") }) else { return nil }
+        return try? JSONDecoder().decode(AnswerResult.self, from: Data(line.utf8))
+    }
+
+    /// "Bash command · touch x" — the prompt as one line for a card.
+    public var oneLine: String {
+        [title, summary].compactMap { $0 }.filter { !$0.isEmpty }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            .joined(separator: " · ")
     }
 }
 
