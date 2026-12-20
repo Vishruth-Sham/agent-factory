@@ -1,19 +1,6 @@
 import AgentFactoryCore
 import SwiftUI
 
-/// What each runtime's approval prompt looks like, and the keys that answer it. One table, so a new
-/// TUI version is one edit (v1.1 one-click approvals check the visible prompt against it first).
-enum ApprovalPrompts {
-    struct Entry { let runtime: String; let looksLike: String; let accept: [String]; let decline: [String]; let acceptHint: String; let declineHint: String }
-    static let table: [Entry] = [
-        Entry(runtime: "claude", looksLike: "(?s)Do you want to proceed\\?.*1\\. Yes", accept: ["Enter"], decline: ["Escape"],
-              acceptHint: "press Enter on “1. Yes”", declineHint: "press Esc"),
-        Entry(runtime: "codex", looksLike: "(?s)(Allow|Approve|Run).*command\\?", accept: ["y"], decline: ["Escape"],
-              acceptHint: "press y (Yes)", declineHint: "press Esc (No)"),
-    ]
-    static func entry(_ runtime: String) -> Entry { table.first { $0.runtime == runtime } ?? table[0] }
-}
-
 struct LandView: View {
     @Environment(AppModel.self) var app
     let repo: RepoModel
@@ -22,7 +9,6 @@ struct LandView: View {
     @Local private var diffFiles: [String] = []
     @Local private var dirtyFiles: [String] = []
     @Local private var showFiles = false
-    @Local private var hint: String?
 
     struct Check: Identifiable { let id = UUID(); let ok: Bool?; let text: String }
 
@@ -50,7 +36,6 @@ struct LandView: View {
                     outcome(t)
                     checksCard
                     afterYesCard
-                    if let hint { Text(hint).font(Theme.label).foregroundStyle(Theme.accentText) }
                     actions(t, lead: lead)
                 } else if let l = repo.team.leads.first(where: { repo.team.isLandAsk($0) }) {
                     Text("\(l.name) asks to land a ticket").font(Theme.titleFont)
@@ -114,14 +99,22 @@ struct LandView: View {
     }
 
     func actions(_ t: Ticket, lead: TeamSession?) -> some View {
-        HStack(spacing: Space.s) {
+        VStack(alignment: .leading, spacing: Space.m) {
             if let lead {
-                Button("Yes, land it") { answer(lead, accept: true) }.buttonStyle(.primary)
-                Button("Not yet") { answer(lead, accept: false) }.buttonStyle(.ghost)
-            } else if t.status == "in-review", !t.lead.isEmpty {
-                Button("Message \(t.lead)") { app.composeTo = ComposeTarget(to: t.lead, ticket: t.key, text: "Please review and land \(t.key).") }.buttonStyle(.ghost)
+                Card {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        Text("\(lead.name)’s prompt").font(Theme.headline)
+                        AnswerBar(repo: repo, s: lead, large: true)
+                    }
+                }
             }
-            Button("Open ticket") { app.openTicket(t.key) }.buttonStyle(.ghost)
+            HStack(spacing: Space.s) {
+                if lead == nil, t.status == "in-review", !t.lead.isEmpty {
+                    Button("Message \(t.lead)") { app.composeTo = ComposeTarget(to: t.lead, ticket: t.key, text: "Please review and land \(t.key).") }.buttonStyle(.ghost)
+                }
+                if let lead { Button("Open terminal") { app.openTerminal(lead.id) }.buttonStyle(.ghost) }
+                Button("Open ticket") { app.openTicket(t.key) }.buttonStyle(.ghost)
+            }
         }
     }
 
@@ -143,29 +136,6 @@ struct LandView: View {
               let turn = repo.conversation(lead.name, day: day).last,
               turn.actions.contains(where: { $0.contains("✗ failed: land") || $0.hasPrefix("✗ failed") && $0.contains("land") }) else { return nil }
         return turn.answer
-    }
-
-    func answer(_ lead: TeamSession, accept: Bool) {
-        let e = ApprovalPrompts.entry(lead.runtime)
-        if app.prefs.oneClickApprovals, let pane = repo.pane(for: lead.name), let tm = repo.tmux {
-            let before = tm.capture(pane.paneId, lines: 40, escapes: false)
-            if before.range(of: e.looksLike, options: .regularExpression) != nil,
-               before.contains(effectiveKey) {
-                let asked = lead.state.askedTool
-                let again = tm.capture(pane.paneId, lines: 40, escapes: false)
-                if again == before, repo.team.byName[lead.name]?.state.askedTool == asked,
-                   repo.team.byName[lead.name]?.status.isWaiting == true {
-                    tm.sendKeys(pane.paneId, accept ? e.accept : e.decline)
-                    hint = accept ? "Sent yes to \(lead.name)." : "Sent no to \(lead.name)."
-                    if !accept { app.composeTo = ComposeTarget(to: lead.name, ticket: effectiveKey, text: "Not yet: ") }
-                    return
-                }
-            }
-        }
-        app.typeRequest = lead.id
-        app.openTerminal(lead.id)
-        hint = accept ? "In \(lead.name)’s terminal (Type mode): \(e.acceptHint)." : "In \(lead.name)’s terminal (Type mode): \(e.declineHint)."
-        if !accept { app.composeTo = ComposeTarget(to: lead.name, ticket: effectiveKey, text: "Not yet: ") }
     }
 
     func runChecks(_ key: String) async {

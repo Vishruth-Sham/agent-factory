@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 with medium effort · Claude
+ ▝▝   ▝▝   /tmp/demo-repo
+
+
+❯ Run the bash command: touch made-by-claude.txt  (just run it, nothing else)
+
+  Ran 1 shell command
+
+⏺ I ran touch made-by-claude.txt. It created an empty file called made-by-claude.txt in the repo root and printed nothing.
+
+✻ Cogitated for 4s · done 1:44 PM
+
+❯ Replace the contents of a.txt with the word hello2 using your Edit tool
+
+  Read 1 file
+
+⏺ Update(a.txt)
+  ⎿  Rejected update to a.txt
+      1 -hi
+      1 +hello2
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ⏸ manual mode on

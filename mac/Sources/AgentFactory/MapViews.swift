@@ -35,8 +35,8 @@ struct MapView: View {
     var compact: Bool { zoom * pinch < 0.7 }
 
     func height(_ s: TeamSession) -> CGFloat {
-        if s.isLead { return s.status.isWaiting ? 214 : 112 }
-        return (compact ? 92 : 164) + (s.status.isWaiting ? 36 : 0)
+        if s.isLead { return s.status.isWaiting ? 240 : 112 }
+        return (compact ? 92 : 164) + (s.status.isWaiting ? (compact ? 58 : 62) : 0)
     }
 
     var groups: [Group] {
@@ -344,10 +344,13 @@ struct AgentCard: View {
             }
             if !compact && (!s.isLead || waiting) { tailView }
             if waiting {
-                HStack(spacing: 6) {
-                    Button("Review") { review() }.buttonStyle(.primary)
-                    Button { app.openTerminal(s.id) } label: { Image(systemName: "terminal") }.buttonStyle(.icon).help("Open terminal")
-                    Spacer()
+                AnswerBar(repo: repo, s: s) {
+                    if s.isLead {
+                        if repo.team.isLandAsk(s) {
+                            Button { review() } label: { Image(systemName: "checklist") }.buttonStyle(.icon).help("Review the landing")
+                        }
+                        Button { app.openTerminal(s.id) } label: { Image(systemName: "terminal") }.buttonStyle(.icon).help("Open terminal")
+                    }
                 }
             }
         }

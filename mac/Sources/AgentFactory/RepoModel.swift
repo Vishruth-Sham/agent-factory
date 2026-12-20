@@ -108,7 +108,7 @@ final class RepoModel: Identifiable {
     /// Runs one `af` command (~/.agent-factory/current/bin/af) with cwd = the main checkout, the
     /// captured login environment and text on stdin; records it in the Activity panel; reloads afterwards.
     @discardableResult
-    func run(_ c: HarnessCommand) async -> ProcessResult {
+    func run(_ c: HarnessCommand, reportErrors: Bool = true) async -> ProcessResult {
         let exe = Harness.af(env: env).path
         let entry = ActivityEntry(repo: name, command: c.display, started: Date())
         app?.activity.insert(entry, at: 0)
@@ -116,8 +116,14 @@ final class RepoModel: Identifiable {
         let r = await Task.detached { runProcess(exe, [c.program] + c.args, cwd: root, env: env, stdin: c.stdin, timeout: 120) }.value
         if let i = app?.activity.firstIndex(where: { $0.id == entry.id }) { app?.activity[i].result = r }
         reload()
-        if !r.ok { app?.lastError = CommandError(command: c.display, result: r, retry: c, repo: self) }
+        if !r.ok, reportErrors { app?.lastError = CommandError(command: c.display, result: r, retry: c, repo: self) }
         return r
+    }
+
+    /// A read-only `af` call that is not worth an Activity entry (polled while an agent waits).
+    func peek(_ c: HarnessCommand) async -> ProcessResult {
+        let exe = Harness.af(env: env).path, env = self.env, root = self.root
+        return await Task.detached { runProcess(exe, [c.program] + c.args, cwd: root, env: env, stdin: c.stdin, timeout: 15) }.value
     }
 
     /// Read-only git in the main checkout.

@@ -43,6 +43,10 @@ lead-api ── eng-auth, eng-billing
   no lead owns. A lead lands only its own tickets, and real `land` runs take turns.
 - Leads talk to each other with `SendMessage`; their banners list the other leads. `af msg`
   also reaches a session that isn't running yet (it waits in the inbox).
+- `af answer <name> approve|deny [--expect TEXT]` answers a Claude Code approval prompt from
+  outside the terminal (the Mac app's Approve / Deny buttons). It reads the prompt from the agent's
+  pane in this repo's tmux session, presses the one-time "Yes" or the "No" by number, and refuses,
+  sending nothing, when no such prompt is on screen. `--show` prints the prompt.
 - **Scrum master** (`af agent start scrum-master`, optional): `af assign status` lists waiting tickets
   and each team's free and busy engineers. It proposes a match to the ticket's lead, and after the
   lead's OK runs `ticket assign` and messages the engineer. It never starts sessions or lands.

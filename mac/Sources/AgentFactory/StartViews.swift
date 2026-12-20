@@ -223,7 +223,6 @@ struct SettingsView: View {
                 Section("General") {
                     Toggle("Show menu bar icon", isOn: $prefs.showMenuBar)
                     Toggle("Show Overview, Teams and Assign in the sidebar", isOn: $prefs.classicScreens)
-                    Toggle("One-click approvals (checks the visible prompt, then sends the key)", isOn: $prefs.oneClickApprovals)
                     Stepper("Terminal font size: \(Int(prefs.terminalFontSize))", value: $prefs.terminalFontSize, in: 9...20)
                     Stepper("Type returns to Watch after \(prefs.typeAutoReturnMinutes) min", value: $prefs.typeAutoReturnMinutes, in: 1...60)
                 }

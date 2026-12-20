@@ -4,7 +4,7 @@
   af <command> [args …]          af <command> --help for its options
 
 Team        agent (start, resume, up, down, list, open, attach)   status   assign   report
-Work        ticket   land   msg   note   who   transcripts
+Work        ticket   land   msg   answer   note   who   transcripts
 Tests       verify   secret-scan
 Set up      init <repo>   migrate <repo>   claude [args …]   version   home
 
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
-COMMANDS = ("agent", "ticket", "land", "msg", "note", "status", "assign", "report", "who", "transcripts",
+COMMANDS = ("agent", "ticket", "land", "msg", "answer", "note", "status", "assign", "report", "who", "transcripts",
             "verify", "secret-scan", "init", "migrate", "claude")
 AGENT = ("up", "down", "start", "resume", "attach", "open", "list")
 

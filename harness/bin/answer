@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Answer an agent's Claude Code approval prompt without opening its terminal.
+
+  answer <name> --show              print the prompt the agent shows right now (or refuse)
+  answer <name> approve             choose "Yes" (once; never "Yes, and don't ask again")
+  answer <name> deny                choose "No"
+  … [--expect TEXT]                 refuse unless the prompt on screen contains TEXT
+  … [--json]                        one JSON object instead of text (the Mac app reads this)
+
+Guarded: the agent's pane is looked up in this repo's own tmux session only (`=name:`, never a
+prefix match into another repo's team). The pane is captured and must show a Claude Code
+permission prompt ("Do you want to …?" over a numbered list holding "1. Yes" and a "No") at the
+bottom of the screen right now; otherwise nothing is sent. The option is chosen by its number, read
+from the captured text, and the pane is captured again afterwards to report whether the prompt
+cleared. To tell the agent something instead, use `af msg <name> "text"`.
+
+Exit status: 0 answered (or --show found a prompt), 1 refused and nothing sent, 2 usage, 3 sent but
+the prompt still shows.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import agentops_common as c  # noqa: E402
+
+TMUX = shutil.which("tmux") or "tmux"
+
+# Decision: read the prompt from the screen, not from the state file. The state says *that* the
+# agent waits (Notification, guard ask) but not which options Claude Code offers this time: their
+# count and order change with the tool and the version (Bash: Yes / Yes, and always allow … /
+# Yes, and switch to auto mode / No; Edit: Yes / Yes, and accept edits / No). Captured on Claude
+# Code 2.1.346; tests/fixtures/claude-prompts holds those screens.
+OPTION = re.compile(r"^\s*(?:❯\s*)?(\d{1,2})\.\s+(\S.*?)\s*$")
+RULE = re.compile(r"^\s*─{8,}\s*$")      # the full-width rule above the prompt box
+DASHES = re.compile(r"^\s*╌{8,}\s*$")    # the dashed box around the command or diff
+MAX_FOOTER = 3                            # non-blank lines allowed below the options (key hints)
+
+
+def tmux(*args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run([TMUX, *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess([TMUX, *args], 1, "", str(e))
+
+
+def norm(text: str) -> str:
+    return " ".join(str(text).split()).casefold()
+
+
+# --------------------------------------------------------------------------- the prompt on screen
+
+def parse_prompt(screen: str) -> dict | None:
+    """The approval prompt at the bottom of a captured screen, or None.
+
+    {"question", "title", "detail": [lines], "options": [(number, text)]}. The prompt must be the
+    last thing on screen: the options run to the end bar a couple of key-hint lines, so a prompt
+    already answered (scrolled up, followed by output) does not count.
+    """
+    lines = [l.rstrip() for l in screen.splitlines()]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    first = None
+    for i in range(len(lines) - 1, -1, -1):
+        m = OPTION.match(lines[i])
+        if m and m.group(1) == "1":
+            first = i
+            break
+    if first is None:
+        return None
+    options: list[list] = []
+    i = first
+    while i < len(lines):
+        m = OPTION.match(lines[i])
+        if m and int(m.group(1)) == len(options) + 1:
+            options.append([int(m.group(1)), m.group(2)])
+        elif options and lines[i].startswith("     ") and lines[i].strip():
+            options[-1][1] += " " + lines[i].strip()  # a long option wrapped onto the next line
+        else:
+            break
+        i += 1
+    footer = [l for l in lines[i:] if l.strip()]
+    if len(options) < 2 or len(footer) > MAX_FOOTER:
+        return None
+    q = first - 1
+    while q >= 0 and not lines[q].strip():
+        q -= 1
+    if q < 0 or not lines[q].strip().endswith("?"):
+        return None
+    question = lines[q].strip()
+    top = q - 1
+    while top >= 0 and not RULE.match(lines[top]):
+        top -= 1
+    body = lines[top + 1:q]
+    title = next((l.strip() for l in body if l.strip() and not DASHES.match(l)), "")
+    dashed = [n for n, l in enumerate(body) if DASHES.match(l)]
+    if len(dashed) >= 2:
+        detail = [l.strip() for l in body[dashed[0] + 1:dashed[1]] if l.strip()]
+    else:
+        rest = [l.strip() for l in body if l.strip() and not DASHES.match(l)]
+        detail = rest[1:]
+    return {"question": question, "title": title, "detail": detail,
+            "options": [(n, t) for n, t in options], "text": "\n".join([*body, question])}
+
+
+def choice(prompt: dict, answer: str) -> tuple[int, str] | None:
+    """The option to press: the plain one-time "Yes", or the "No"."""
+    for n, text in prompt["options"]:
+        t = text.strip()
+        if answer == "approve" and t.casefold() == "yes":
+            return n, t
+        if answer == "deny" and re.match(r"(?i)no\b", t):
+            return n, t
+    return None
+
+
+def summary(prompt: dict) -> str:
+    """What the user is shown and what the app passes back as --expect: the command or file."""
+    return prompt["detail"][0] if prompt["detail"] else (prompt["title"] or prompt["question"])
+
+
+# --------------------------------------------------------------------------- the agent's pane
+
+def agent_pane(target: str, name: str) -> str:
+    """The live pane running `name` in this repo's tmux session (`target` is `=session:`), or ''."""
+    proc = tmux("list-panes", "-s", "-t", target, "-F", c.tmux_format("pane_id", "pane_dead", "@name"))
+    if proc.returncode != 0:
+        return ""
+    for line in proc.stdout.splitlines():
+        pid, dead, pname = c.tmux_fields(line, 3)
+        if pname == name and dead != "1":
+            return pid
+    return ""
+
+
+def capture(pane: str) -> str:
+    """The visible screen of the pane, plain text (no scrollback: the prompt must be on screen)."""
+    proc = tmux("capture-pane", "-p", "-t", pane)
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def same(a: dict | None, b: dict | None) -> bool:
+    return bool(a and b) and a["options"] == b["options"] and norm(a["text"]) == norm(b["text"])
+
+
+# --------------------------------------------------------------------------- main
+
+class Refused(Exception):
+    pass
+
+
+def run(name: str, action: str, expect: str | None) -> dict:
+    session = c.tmux_session()
+    target = c.tmux_target(session)
+    row = c.latest_by_name(name) or {}
+    if c.runtime_name(row.get("runtime", "")) == "codex":
+        raise Refused(f"{name} runs on Codex: answer it in its terminal (only Claude Code prompts are read here)")
+    pane = agent_pane(target, name)
+    if not pane:
+        raise Refused(f"{name} is not running in this repo's tmux session ({session})")
+    prompt = parse_prompt(capture(pane))
+    if not prompt:
+        raise Refused(f"{name} is not showing an approval prompt right now; nothing was sent")
+    out = {"agent": name, "pane": pane, "question": prompt["question"], "title": prompt["title"],
+           "detail": prompt["detail"], "summary": summary(prompt),
+           "options": [f"{n}. {t}" for n, t in prompt["options"]]}
+    if expect is not None and norm(expect) not in norm(prompt["text"]):
+        raise Refused(f"{name}'s prompt is not the one you saw (it asks: {summary(prompt)}); nothing was sent")
+    if action == "show":
+        return {**out, "ok": True}
+    picked = choice(prompt, action)
+    if not picked:
+        want = '"Yes"' if action == "approve" else '"No"'
+        raise Refused(f"{name}'s prompt has no plain {want} option ({'; '.join(out['options'])}); nothing was sent")
+    # The screen may have changed since the first look (the agent moved on, a new prompt came up).
+    if not same(prompt, parse_prompt(capture(pane))):
+        raise Refused(f"{name}'s prompt changed while answering; nothing was sent")
+    number, label = picked
+    if tmux("send-keys", "-t", pane, str(number)).returncode != 0:
+        raise Refused(f"tmux could not type into {name}'s pane")
+    cleared = False
+    for _ in range(16):
+        time.sleep(0.25)
+        if not same(prompt, parse_prompt(capture(pane))):
+            cleared = True
+            break
+    word = "approved" if action == "approve" else "denied"
+    sid = row.get("session_id", "")
+    if cleared and sid:
+        state = "working" if action == "approve" else "idle"
+        c.write_state(sid, state=state, since=c.now(), **c.NOT_ASKED)
+        tmux("set", "-p", "-t", pane, "@status", state)
+    c.log_message("human", name, f"[answer] {word} ({number}. {label}): {summary(prompt)}")
+    return {**out, "ok": cleared, "sent": str(number), "chose": label, "answer": word, "cleared": cleared}
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="answer", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("name")
+    p.add_argument("action", nargs="?", choices=("approve", "deny"))
+    p.add_argument("--show", action="store_true", help="print the prompt; send nothing")
+    p.add_argument("--expect", help="refuse unless the prompt on screen contains this text")
+    p.add_argument("--json", action="store_true", help="print one JSON object")
+    a = p.parse_args(argv)
+    if bool(a.show) == bool(a.action):
+        p.error("give approve, deny or --show")
+    try:
+        res = run(a.name, "show" if a.show else a.action, a.expect)
+    except Refused as e:
+        if a.json:
+            print(json.dumps({"ok": False, "agent": a.name, "refused": str(e)}))
+        else:
+            print(f"refused: {e}", file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(res))
+    elif a.show:
+        print(f"{res['agent']} asks: {res['question']}")
+        if res["title"]:
+            print(f"  {res['title']}")
+        for line in res["detail"]:
+            print(f"    {line}")
+        for o in res["options"]:
+            print(f"  {o}")
+    elif res["cleared"]:
+        print(f"{res['answer']}: sent {res['sent']} ({res['chose']}) to {res['agent']}; the prompt cleared")
+    else:
+        print(f"sent {res['sent']} ({res['chose']}) to {res['agent']}, but the prompt still shows: open its terminal")
+    return 0 if res.get("ok", True) or a.show else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
