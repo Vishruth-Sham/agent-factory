@@ -43,10 +43,20 @@ lead-api ── eng-auth, eng-billing
   no lead owns. A lead lands only its own tickets, and real `land` runs take turns.
 - Leads talk to each other with `SendMessage`; their banners list the other leads. `af msg`
   also reaches a session that isn't running yet (it waits in the inbox).
-- `af answer <name> approve|deny [--expect TEXT]` answers a Claude Code approval prompt from
-  outside the terminal (the Mac app's Approve / Deny buttons). It reads the prompt from the agent's
-  pane in this repo's tmux session, presses the one-time "Yes" or the "No" by number, and refuses,
-  sending nothing, when no such prompt is on screen. `--show` prints the prompt.
+- `af answer <name> approve|deny [--expect TEXT | --expect-digest D]` answers a Claude Code
+  approval prompt from outside the terminal (the Mac app's Approve / Deny buttons). Only the human:
+  it refuses when run from an agent session (AGENT_NAME, an agent's tmux pane, or a claude/codex
+  process above it), and needs a terminal or the Mac app's token (`~/.agent-factory/human-token`,
+  which the guards keep agents from reading). It reads the prompt from the agent's pane in this
+  repo's tmux session, presses the one-time "Yes" or the "No" by number, and refuses, sending
+  nothing, when no such prompt is on screen. Approve is also refused when the prompt can't be read
+  whole (its top is off screen, or a dashed line inside the command could hide the rest), when it
+  shows no command, or when it differs from the command the shell guard recorded when it asked.
+  `--show` prints the prompt and its digest.
+- `af msg` and `af agent down --checkpoint` look at the recipient's screen first: when it shows an
+  approval prompt or a half-typed draft, the message waits in the inbox instead of being typed
+  (Enter would answer the prompt). Messages from the human arrive as instructions; messages from
+  other sessions as information.
 - **Scrum master** (`af agent start scrum-master`, optional): `af assign status` lists waiting tickets
   and each team's free and busy engineers. It proposes a match to the ticket's lead, and after the
   lead's OK runs `ticket assign` and messages the engineer. It never starts sessions or lands.
@@ -105,22 +115,32 @@ your attention" list (untriaged, blocked, stale, waiting for review) on every tu
 
 | Guard | Refuses | Asks you |
 |---|---|---|
-| `guard_ownership.py` (Edit, Write) | `.env` files, protected paths, direct ticket edits | nothing |
-| `guard_bash.py` (shell) | commands touching `.env`, printing the environment, `git add -A`/`.`, `commit -a`, tests piped to `tail`/`head`, force push, shell writes to protected paths, commits with secrets or missing trailers, commits in a folder it can't tell | closing a ticket: a real `af land` run, `af ticket move <key> done` / `af ticket close <key>`, in any wrapper. It also refuses running an `af` that is not agent-factory's (a file of that name in the repo) |
+| `guard_ownership.py` (Edit, Write; Read, Grep, Glob for secrets) | every `.env*` but `.env.example` and the human token (also reads), anything under `~/.agent-factory`, protected paths, the team's settings and state (`config`, `ownership.tsv`, `roles.tsv`, `sessions*.tsv`, `state/`; the ops role may edit the settings), direct ticket edits. Paths inside `.worktrees/<name>/` get the same rules | nothing |
+| `guard_bash.py` (shell) | commands touching `.env*` or the human token, printing the environment, setting or unsetting `AGENT_*`/`AGENTOPS_*`/`TMUX_PANE` or `env -i`, `af answer`, tmux beyond reading (`send-keys`, `paste-buffer`, new windows …), `git add -A`/`.`/`./`, `commit -a`, tests piped to `tail`/`head`, force push, deleting main on the remote, shell writes to protected paths, team settings or `~/.agent-factory`, commits with secrets or missing trailers, commits in a folder it can't tell | closing a ticket: a real `af land` run, `af ticket move <key> done` / `af ticket close <key>`, in any wrapper, nested shell (`bash -c`, `eval`), variable or one-liner. Putting commits on main another way: `git push` to main, `git merge` on main, `gh pr merge`. It also refuses running an `af` that is not agent-factory's (a file of that name in the repo) |
 
 Sessions you start by hand have no trailer rule; the other shell rules still apply.
 
 **Known gaps**
-- A shell command that writes into `agentops/` (a script, a redirect) is **not**
-  caught: the ownership guard only sees Edit and Write. `land` checks the whole diff instead.
-- The shell guard follows `git -C` and `cd`; when it can't tell the folder (`$VAR`), it refuses
-  the commit. Git run from inside a script or an alias is not seen.
-- Both guards match text. They stop accidents, not a determined session.
+- Both guards read the command text. A script that writes files or runs commands from inside is
+  not seen; `land` checks the whole diff instead. They stop accidents and the spellings above, not
+  a determined session on the same machine.
+- Turn on GitHub branch protection for main with a required review: it is the one control an agent
+  on your machine cannot edit.
+- How much the gates matter depends on Claude Code's own permission mode. `af agent` passes no
+  `--permission-mode`, so your default applies; with a broad Bash allow list the guards above are
+  what stands between an agent and your repo.
 
 Other hooks: `session_events.py` (session registry, banner, dashboard state, conversation log,
 transcript backup on exit, rules for subagents) and `post_tool.py` (checks handoffs, logs sent
 messages). They do nothing in a repo that isn't set up (no `agentops/config`). `ownership.tsv` and
-`config` are read from the repo's **main checkout**, so a settings change applies once it is on main.
+`config` are read from the repo's **main checkout**; `land` reads them from the committed main
+(the remote's, else local), so a settings change applies once it is committed there.
+
+`land` runs the ticket's `verify:` command (set by the lead with `ticket new --verify`) and refuses
+when the handoff's test command differs. Before pushing it checks that local main is ahead only by
+records under `agentops/` and that `agentops/conversations/` holds no secret (`af secret-scan`
+looks for `.env*` values and common key formats). A commit already on main is closed only when a
+land merge of that ticket holds it.
 
 ## Records
 
@@ -129,13 +149,20 @@ messages). They do nothing in a repo that isn't set up (no `agentops/config`). `
 | Settings: ticket prefix, main branch, remote, protected paths, tmux session, format | `config`, `roles.tsv`, `ownership.tsv` (committed) |
 | Tickets, handoffs, messages, per-session notes | `tickets/`, `handoffs/`, `worklog/` |
 | Shared findings for every session | `notes.md` (`af note`) |
-| One entry per turn (can miss or merge turns) | `conversations/<name>/<date>.md` |
+| One entry per turn (can miss or merge turns): full prompts and replies, **committed and pushed by land** | `conversations/<name>/<date>.md` |
 | Session registry, provenance, daily report | `sessions.tsv` (committed, no machine paths), `af who`, `af report` |
 | Each session's folder and transcript on this machine | `sessions.local.tsv` (gitignored) |
 | Live state, inboxes, locks | `state/` (gitignored) |
-| Raw transcripts | `~/.claude/projects/` and `~/.codex/sessions/`, copied to `claude-code-transcripts/` (gitignored) and `~/claude-archive/<repo>/` |
+| Raw transcripts | `~/.claude/projects/` and `~/.codex/sessions/`, copied to `claude-code-transcripts/` (gitignored) and `~/claude-archive/<repo>-<hash>/` (outside the repo, kept when you uninstall) |
 
 `af transcripts check` reconciles transcripts with the registry and commit trailers;
 `af transcripts collect` copies them with a `MANIFEST.tsv` and runs the secret scan (it does not
 commit). Extra folders whose sessions belong to the project go in `transcript-dirs.txt`, and the
 dashboard's away threshold in `away-minutes`; both are this machine's only (gitignored).
+
+## Uninstall
+
+Quit the Mac app and drag it from /Applications to the Trash. Remove agent-factory with
+`rm -rf ~/.agent-factory` (and any `af` link you made with `--link-bin`). A repo keeps its records
+in `agentops/`; delete that folder too if you no longer want them. Transcript copies stay in
+`~/claude-archive/` until you delete them.

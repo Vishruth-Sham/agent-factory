@@ -46,12 +46,15 @@ Any role can have many sessions: name them `<role>` or `<role>-<area>` (`lead-we
 
 1. **The codebase is open to every role except `ops`**, which edits only the team's settings. Stay
    within your ticket's area. Rules are in `agentops/ownership.tsv` **(convention)**; `af land`
-   checks every landed diff against it. The edit guard refuses only `.env`, protected paths and
-   direct ticket edits; no edit asks the human.
+   checks every landed diff against it. The edit guard refuses only `.env*` files, protected paths,
+   the team's settings and state (`agentops/config`, `ownership.tsv`, `roles.tsv`, `sessions*.tsv`,
+   `state/`; ops may edit the settings), agent-factory itself and direct ticket edits; no edit asks
+   the human.
    Found a problem outside your area? File it, don't fix it: `af ticket new --type bug …`.
 2. **Never modify a protected path** (the `protected` globs in `agentops/config`). Enforced by both
    guards and by `land`.
-3. **Secrets never enter a session.** Never read or print `.env`; never put a credential in argv, logs,
+3. **Secrets never enter a session.** Never read or print any `.env*` file (`.env.example` is fine) or
+   agent-factory's human token; never put a credential in argv, logs,
    tool output, tests' output or the repo. Code reads credentials from the environment at runtime.
    Enforced by `permissions.deny`, the shell guard and `af secret-scan` on every commit.
 4. **Stage by path**: `git add <path>…`, never `-A`, `.`, `-u` or `commit -a`. Enforced by the shell guard.
@@ -60,10 +63,13 @@ Any role can have many sessions: name them `<role>` or `<role>-<area>` (`lead-we
    Never pipe a test run to `tail` or `head`. Enforced by the shell guard; zero executed is a failure.
 6. **Never claim what you did not run.** Every "passes" quotes the command and its VERIFY RESULT line.
    **(convention)** The lead reruns it at the handed-off commit (`af land <KEY> --dry-run`).
-7. **Only closing a ticket asks the human:** a real `af land` run (it merges and closes the
+7. **Closing a ticket asks the human:** a real `af land` run (it merges and closes the
    ticket) or `af ticket move <key> done` (`af ticket close <key>`). The human's yes there is the
-   approval to merge: the lead merges a ticket only through `af land`, or after that yes. Enforced by
-   the shell guard, which also refuses any `af` that is not agent-factory's own. Everything
+   approval to merge: the lead merges a ticket only through `af land`, or after that yes. A push
+   to main, a merge on main and `gh pr merge` ask too. Enforced by the shell guard, which also
+   refuses any `af` that is not agent-factory's own. Only the human answers approval prompts:
+   never use `af answer` or tmux to type into another session (`af msg` is how you reach one), and
+   never change `AGENT_*` variables. Everything
    else is your judgement: before anything destructive or outward (a push, `rm -rf`,
    `reset --hard`, `git clean`, deleting a branch or a worktree) be sure it is yours to do and say
    what you are doing; when unsure, ask the lead. **(convention)**

@@ -27,7 +27,7 @@ When six agents are working, which one needs you? Agent Factory puts the whole r
   </tr>
   <tr>
     <td valign="top"><strong>Step into any terminal</strong><br>Click a card to watch output. Switch to Type to take the keyboard. Agents keep running when you quit the app.</td>
-    <td valign="top"><strong>Approve each merge</strong><br>Check the handoff, file ownership and test counts. After approval, the lead reruns the tests at that commit before merging.</td>
+    <td valign="top"><strong>Approve each merge</strong><br>See the ticket’s changed files, its test command and the ownership check, then Approve, Deny or Tell it what to change. Only you can answer: agents can’t press the buttons for each other.</td>
   </tr>
 </table>
 
@@ -65,6 +65,14 @@ af up
 ```
 
 Choose **Open Repo** in the app and select your project. Open **Board**, create a ticket, then tag an engineer in a comment.
+
+## Good to know
+
+- **Permissions.** Agents start with your Claude Code permission settings (`af` passes no `--permission-mode`). Agent Factory’s guards block the risky commands and ask you before anything lands on main; keep your Bash allow list narrow and turn on branch protection for main on GitHub.
+- **Conversation logs are committed.** Every turn’s prompt and reply goes to `agentops/conversations/` and is pushed when a lead lands a ticket. Don’t paste secrets into an agent; `land` refuses to push logs that contain a known key format or a `.env` value.
+- **Transcripts are copied** to `claude-code-transcripts/` in the repo (gitignored) and to `~/claude-archive/`.
+- **Codex** support is parked in this version.
+- **Uninstall:** quit the app, delete it, and `rm -rf ~/.agent-factory`. See [the harness guide](harness/README.md#uninstall).
 
 ## Screenshots
 
