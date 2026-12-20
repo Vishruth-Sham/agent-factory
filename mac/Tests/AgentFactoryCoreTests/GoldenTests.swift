@@ -222,11 +222,32 @@ struct Golden {
 
 @Test func answerCommand() {
     #expect(HarnessCommand.answerShow("eng-1").args == ["eng-1", "--show", "--json"])
-    #expect(HarnessCommand.answer("eng-1", approve: false, expect: "touch x").args == ["eng-1", "deny", "--expect", "touch x", "--json"])
+    #expect(HarnessCommand.answer("eng-1", approve: false, digest: "abc123").args == ["eng-1", "deny", "--expect-digest", "abc123", "--json"])
     let shown = ProcessResult(code: 0, out: #"{"agent": "eng-1", "pane": "%2", "question": "Do you want to proceed?", "title": "Bash command", "detail": ["touch x"], "summary": "touch x", "options": ["1. Yes", "2. No"], "ok": true}"# + "\n", err: "")
     let r = AnswerResult.from(shown)
     #expect(r?.ok == true && r?.summary == "touch x" && r?.oneLine == "Bash command · touch x")
     let refused = ProcessResult(code: 1, out: #"{"ok": false, "agent": "eng-1", "refused": "eng-1 is not showing an approval prompt right now; nothing was sent"}"#, err: "")
     #expect(AnswerResult.from(refused)?.refused?.contains("not showing") == true)
     #expect(AnswerResult.from(ProcessResult(code: 2, out: "", err: "usage")) == nil)
+    #expect(r?.approvable == true)
+    // Approve is not offered for a prompt that can't be read whole, or that shows no command
+    let cut = ProcessResult(code: 0, out: #"{"ok": true, "detail": ["af verify"], "complete": false, "problem": "dashed", "digest": "d1"}"#, err: "")
+    #expect(AnswerResult.from(cut)?.approvable == false)
+    let bare = ProcessResult(code: 0, out: #"{"ok": true, "title": "Bash command", "detail": [], "complete": true, "digest": "d2"}"#, err: "")
+    #expect(AnswerResult.from(bare)?.approvable == false)
+}
+
+@Test func tmuxSessionMatchesTheCLI() {
+    let cfg = HarnessConfig.parse("tmux_session = my.app:1\n")
+    #expect(cfg.tmuxSession(env: [:]) == "my-app-1")
+    #expect(cfg.tmuxSession(env: ["AGENTOPS_TMUX_SESSION": "other"]) == "other")
+    #expect(HarnessConfig.parse("").tmuxSession(env: [:]) == "agents")
+    let env = LoginEnvironment.clean(["PATH": "/usr/bin", "AGENTOPS_MAIN": "/x", "AGENTOPS_TMUX_SESSION": "t", "AF_HUMAN_TOKEN": "s"])
+    #expect(env["AGENTOPS_MAIN"] == nil && env["AGENTOPS_TMUX_SESSION"] == "t" && env["AF_HUMAN_TOKEN"] == nil)
+}
+
+@Test func viewSessionIsNeverReadOnly() {
+    let t = TmuxBridge(tmux: "/usr/bin/tmux", session: "agents-x", env: [:])
+    let cmd = t.viewCommand(viewName: "afapp-1", windowId: "@3")
+    #expect(!cmd.contains("read-only") && cmd.contains("new-session"))
 }

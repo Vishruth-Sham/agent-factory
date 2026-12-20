@@ -30,7 +30,7 @@ public struct HarnessConfig: Equatable, Sendable {
     public var remote: String { self["remote"] }
     public var protectedGlobs: [String] { self["protected"].split(separator: " ").map(String.init) }
 
-    /// The tmux session of this repo's team (`tmux_session()`; the env override is the app's own concern).
+    /// The tmux session of this repo's team, without an environment override.
     public var tmuxSession: String { tmuxSession(env: [:]) }
 
     /// The team's tmux session, exactly as the CLI computes it (agentops_common.tmux_session):
