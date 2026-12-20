@@ -74,8 +74,8 @@ struct HarnessTooOld: View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
                 Text("This repo’s agent-factory can’t send messages yet.").font(Theme.h2)
-                Text("Messaging and @tags need agentops/bin/msg. Upgrade the harness:").font(Theme.body).foregroundStyle(.secondary)
-                CommandText(text: "python3 install.py \(repo.root.path) --upgrade")
+                Text("Messaging and @tags need agent-factory in ~/.agent-factory, which the app installs when it opens. Quit and reopen the app, or run:").font(Theme.body).foregroundStyle(.secondary)
+                CommandText(text: "python3 <agent-factory>/install.py")
             }
         }
     }

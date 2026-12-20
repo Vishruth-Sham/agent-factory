@@ -64,6 +64,7 @@ final class AppModel {
     var newTicketSheet = false
     var startPreset: StartPreset?
     var startupProblem: String?
+    var harnessError = ""                  // why ~/.agent-factory couldn't be installed
     let env: [String: String]
     let tmuxPath: String?
     let socket: String?
@@ -79,6 +80,7 @@ final class AppModel {
         else if let t = tmuxPath, let v = TmuxBridge(tmux: t, session: "agents", env: env).version(), (v.major, v.minor) < (3, 2) {
             startupProblem = "tmux-old"
         }
+        if startupProblem == nil { installHarness() }
         notifier.app = self
         var paths = prefs.repoPaths
         if let extra = ProcessInfo.processInfo.environment["AFAPP_REPO"] { paths.insert(extra, at: 0) }
@@ -88,15 +90,46 @@ final class AppModel {
 
     var repo: RepoModel? { repos.first { $0.id == selectedRepoID } ?? repos.first }
 
-    /// A folder is valid when it is a git repo with agentops/bin/agent in its main checkout.
-    enum AddResult { case added(RepoModel), notGit, notInstalled(URL) }
+    /// Installs or updates agent-factory's code in ~/.agent-factory from the copy inside the app.
+    /// Nothing of it goes into any repo.
+    func installHarness() {
+        guard let python = LoginEnvironment.which("python3", env: env) else { return }
+        if let installer = Harness.installer(env: env) {
+            let r = Harness.install(installer: installer, python: python, env: env)
+            if !r.ok {
+                harnessError = (r.err.isEmpty ? r.out : r.err).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !Harness.isInstalled(env: env) { startupProblem = "harness" }
+            }
+        } else if !Harness.isInstalled(env: env) {
+            harnessError = "This copy of the app has no agent-factory inside it (build it with mac/scripts/build-app.sh, or set AFAPP_HARNESS to an agent-factory checkout)."
+            startupProblem = "harness"
+        }
+    }
 
-    func addRepo(_ url: URL, remember: Bool = true) -> AddResult {
+    /// Runs `af <args…>` (agent-factory's one command) outside any repo model: set up, migrate.
+    func af(_ args: [String], cwd: URL) async -> ProcessResult {
+        let env = self.env, exe = Harness.af(env: env).path
+        return await Task.detached { runProcess(exe, args, cwd: cwd, env: env, timeout: 120) }.value
+    }
+
+    /// A folder is valid when it is a git repo whose main checkout is set up (agentops/config).
+    /// A repo set up before the code moved out is added too, and shows Migrate.
+    enum AddResult { case added(RepoModel), notGit, notSetUp(URL), oldInstall(URL) }
+
+    func mainCheckout(_ url: URL) -> URL? {
         let git = LoginEnvironment.which("git", env: env) ?? "/usr/bin/git"
         let r = runProcess(git, ["-C", url.path, "rev-parse", "--path-format=absolute", "--git-common-dir"], env: env, timeout: 5)
-        guard r.ok else { return .notGit }
-        let main = URL(fileURLWithPath: r.out.trimmingCharacters(in: .whitespacesAndNewlines)).deletingLastPathComponent().standardizedFileURL
-        guard FileManager.default.fileExists(atPath: main.appendingPathComponent("agentops/bin/agent").path) else { return .notInstalled(main) }
+        guard r.ok else { return nil }
+        return URL(fileURLWithPath: r.out.trimmingCharacters(in: .whitespacesAndNewlines)).deletingLastPathComponent().standardizedFileURL
+    }
+
+    func addRepo(_ url: URL, remember: Bool = true, allowOld: Bool = true) -> AddResult {
+        guard let main = mainCheckout(url) else { return .notGit }
+        switch RepoSetup.of(main) {
+        case .notSetUp: return .notSetUp(main)
+        case .oldInstall where !allowOld: return .oldInstall(main)
+        default: break
+        }
         if let existing = repos.first(where: { $0.root == main }) { selectedRepoID = existing.id; return .added(existing) }
         let m = RepoModel(root: main, env: env, tmuxPath: tmuxPath, socket: socket)
         m.app = self
@@ -104,6 +137,20 @@ final class AppModel {
         selectedRepoID = m.id
         if remember, !prefs.repoPaths.contains(main.path) { prefs.repoPaths.append(main.path) }
         return .added(m)
+    }
+
+    /// `af init <repo>`: settings files, empty record folders and .gitignore lines; no code.
+    func setUpRepo(_ main: URL) async -> ProcessResult {
+        let r = await af(["init", main.path], cwd: main)
+        if r.ok { _ = addRepo(main) }
+        return r
+    }
+
+    /// `af migrate <repo>`: takes an old install's code out of the repo (refused while its team runs).
+    func migrateRepo(_ main: URL) async -> ProcessResult {
+        let r = await af(["migrate", main.path], cwd: main)
+        repos.first { $0.root == main }?.reload()
+        return r
     }
 
     func removeRepo(_ r: RepoModel) {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Everything the app knows about one repo's team, read from agentops/ (plus .claude/ownership.tsv).
+/// Everything the app knows about one repo's team, read from agentops/ (records and settings; the code is in ~/.agent-factory).
 /// A pure value: the views and rules read it; `SnapshotLoader` builds it from disk.
 public struct RepoSnapshot: Sendable {
     public var root: URL                       // the main checkout
@@ -19,7 +19,8 @@ public struct RepoSnapshot: Sendable {
     public var conversationDays: [String: [String]] = [:]   // name → days, newest first
     public var handoffs: [String: Handoff] = [:]            // "eng/KEY" → handoff
     public var landLockHeld = false
-    public var harnessInstalled = false
+    public var harnessInstalled = false   // set up for agent-factory: agentops/config exists
+    public var oldInstall = false         // agent-factory's code still inside the repo: needs `af migrate`
     public var hasMsg = false
     public var loadedAt = Date()
 
@@ -68,13 +69,16 @@ public final class SnapshotLoader: @unchecked Sendable {
     public func load() -> RepoSnapshot {
         var s = RepoSnapshot(root: root)
         let ao = s.agentops
-        s.harnessInstalled = fm.fileExists(atPath: ao.appendingPathComponent("bin/agent").path)
-        s.hasMsg = fm.fileExists(atPath: ao.appendingPathComponent("bin/msg").path)
+        s.harnessInstalled = fm.fileExists(atPath: ao.appendingPathComponent("config").path)
+        s.oldInstall = fm.fileExists(atPath: ao.appendingPathComponent("bin/agent").path)
+        s.hasMsg = Harness.isInstalled() || fm.fileExists(atPath: ao.appendingPathComponent("bin/msg").path)
         s.config = cached(ao.appendingPathComponent("config"), HarnessConfig.parse)
         s.roles = cached(ao.appendingPathComponent("roles.tsv"), Roles.parse)
-        s.ownership = cached(root.appendingPathComponent(".claude/ownership.tsv"), Ownership.parse)
+        let ownership = ao.appendingPathComponent("ownership.tsv")  // .claude/ownership.tsv before 2.0
+        s.ownership = cached(fm.fileExists(atPath: ownership.path) ? ownership : root.appendingPathComponent(".claude/ownership.tsv"), Ownership.parse)
         s.awayMinutes = cached(ao.appendingPathComponent("away-minutes")) { Int(($0 ?? "").trimmed) ?? 10 }
-        s.registry = cached(ao.appendingPathComponent("sessions.tsv"), Registry.parse)
+        let shared = cached(ao.appendingPathComponent("sessions.tsv"), Registry.parse)
+        s.registry = Registry.merge(shared, local: readText(ao.appendingPathComponent("sessions.local.tsv")), root: root)
 
         let stateDir = ao.appendingPathComponent("state")
         for name in list(stateDir) {

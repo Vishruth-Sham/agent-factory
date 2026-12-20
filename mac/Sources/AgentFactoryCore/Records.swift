@@ -34,6 +34,24 @@ public enum Registry {
         return rows
     }
 
+    /// sessions.tsv joined with this machine's sessions.local.tsv (port of `read_registry`): the shared
+    /// file keeps `cwd` relative to the repo and no transcript path; the local file has both, absolute,
+    /// keyed by (session_id, started_at). A relative cwd with no local row is made absolute.
+    public static func merge(_ rows: [RegistryRow], local: String?, root: URL) -> [RegistryRow] {
+        var mine: [String: RegistryRow] = [:]
+        for r in parse(local) { mine[r.sessionId + "\t" + r.startedAt] = r }
+        return rows.map { row in
+            var f = row.fields
+            if let m = mine[row.sessionId + "\t" + row.startedAt] {
+                for k in ["cwd", "transcript_path"] where !m[k].isEmpty { f[k] = m[k] }
+            }
+            let cwd = f["cwd"] ?? ""
+            if cwd == "." { f["cwd"] = root.path }
+            else if !cwd.isEmpty, !cwd.hasPrefix("/") { f["cwd"] = root.appendingPathComponent(cwd).standardizedFileURL.path }
+            return RegistryRow(fields: f)
+        }
+    }
+
     /// Latest row per name, in first-seen order (`latest_by_name` for every name).
     public static func latestByName(_ rows: [RegistryRow]) -> [String: RegistryRow] {
         var out: [String: RegistryRow] = [:]
@@ -358,7 +376,7 @@ public struct Handoff: Equatable, Sendable {
             }
         }
         if let r = found["RESULT"], !r.matches("\\d+\\s+(passed|failed|tests?)|executed=\\d+") {
-            problems.append("RESULT: paste the runner's own summary line with counts (the VERIFY RESULT line from scripts/verify)")
+            problems.append("RESULT: paste the runner's own summary line with counts (the VERIFY RESULT line from af verify)")
         }
         if let t = found["TICKET"], !t.matches(keyPattern) {
             problems.append("TICKET: must name a ticket key like \(prefix)-012")

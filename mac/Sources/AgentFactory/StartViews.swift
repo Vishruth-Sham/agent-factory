@@ -231,12 +231,12 @@ struct SettingsView: View {
 
             Form {
                 if let r = app.repo {
-                    Section("Away threshold (agentops/away-minutes, shared with the CLI)") {
+                    Section("Away threshold (agentops/away-minutes, this Mac only, shared with the CLI)") {
                         Stepper("\(plural(away, "minute")) before a wait turns into “needs you”", value: $away, in: 1...240)
                         Button("Save") { r.setAwayMinutes(away) }
                     }
                     Section("Project files (read-only here)") {
-                        ForEach(["agentops/config", "agentops/roles.tsv", ".claude/ownership.tsv"], id: \.self) { f in
+                        ForEach(["agentops/config", "agentops/roles.tsv", "agentops/ownership.tsv"], id: \.self) { f in
                             HStack { Text(f).font(Theme.mono); Spacer(); Button("Edit in editor") { NSWorkspace.shared.open(r.root.appendingPathComponent(f)) } }
                         }
                         Text((try? String(contentsOf: r.root.appendingPathComponent("agentops/config"), encoding: .utf8)) ?? "")

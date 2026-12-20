@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build a sample `shop-web` repo with agent-factory installed and a small team's worth of files,
+"""Build a sample `shop-web` repo set up for agent-factory and a small team's worth of files,
 then write what the Python code answers about it, for the Swift golden tests.
 
   scripts/make-fixtures.py                 refresh Tests/AgentFactoryCoreTests/Fixtures/
   scripts/make-fixtures.py --keep DIR      also leave the whole repo at DIR (a demo repo for the app)
 
-Everything is written through agentops/bin or agentops_common, the same code the hooks use, so the
+Everything is written through `af` or agentops_common, the same code the hooks use, so the
 fixtures have the real formats. Sample content is generic: the made-up shop-web repo, WEB- keys.
 """
 from __future__ import annotations
@@ -46,16 +46,20 @@ def main() -> None:
     repo.mkdir(parents=True)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     run(["git", "init", "-q", "-b", "main", str(repo)], cwd=tmp)
-    run([sys.executable, str(FACTORY / "install.py"), str(repo), "--prefix", "WEB", "--protected", "vendor/*"], cwd=tmp)
+    home = tmp / "af-home"  # agent-factory's code, outside the repo (~/.agent-factory in real use)
+    run([sys.executable, str(FACTORY / "install.py"), "--home", str(home), "--quiet"], cwd=tmp)
+    harness = home / "current"
+    run([sys.executable, str(harness / "bin" / "init"), str(repo), "--prefix", "WEB", "--protected", "vendor/*"], cwd=tmp)
     (repo / "src" / "cart").mkdir(parents=True)
     (repo / "src" / "cart" / "total.js").write_text("export const total = (xs) => xs.reduce((a, b) => a + b, 0)\n")
     run([*git, "add", "-A"], cwd=repo)
-    run([*git, "commit", "-q", "-m", "install agent-factory"], cwd=repo)
+    run([*git, "commit", "-q", "-m", "set up agent-factory"], cwd=repo)
 
     # a human's environment: no AGENT_* or TMUX, so every command records the actor `human`
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("AGENT_", "AGENTOPS_")) and k not in ("TMUX", "TMUX_PANE")}
-    bin_ = repo / "agentops" / "bin"
+    env["AGENTOPS_MAIN"] = str(repo)
+    bin_ = harness / "bin"
 
     def ticket(*args, stdin=None, as_agent=None):
         e = dict(env)
@@ -104,7 +108,7 @@ def main() -> None:
     bad.write_text("TICKET: WEB-3\nCOMMIT: abc123\nVERIFY: npm test\nRESULT: looks good\n")
 
     # registry and live state, through the hooks' own helpers ------------------------------------
-    sys.path.insert(0, str(repo / "agentops" / "lib"))
+    sys.path.insert(0, str(harness / "lib"))
     os.environ["AGENTOPS_MAIN"] = str(repo)
     for k in [k for k in os.environ if k.startswith("AGENT_")]:
         del os.environ[k]
@@ -157,7 +161,7 @@ def main() -> None:
     c.log_message("eng-cart", "eng-search", "can you take the rounding part?")
     ident = {"name": "eng-search", "role": "engineer"}
     import importlib.util
-    spec = importlib.util.spec_from_file_location("session_events", repo / ".claude" / "hooks" / "session_events.py")
+    spec = importlib.util.spec_from_file_location("session_events", harness / "hooks" / "session_events.py")
     se = importlib.util.module_from_spec(spec)
     sys.argv = ["session_events.py"]
     spec.loader.exec_module(se)
@@ -208,9 +212,7 @@ def main() -> None:
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
     dest = OUT / "shop-web"
-    shutil.copytree(repo / "agentops", dest / "agentops", ignore=shutil.ignore_patterns("bin", "lib", "__pycache__", ".lock-*"))
-    (dest / ".claude").mkdir()
-    shutil.copy(repo / ".claude" / "ownership.tsv", dest / ".claude" / "ownership.tsv")
+    shutil.copytree(repo / "agentops", dest / "agentops", ignore=shutil.ignore_patterns("__pycache__", ".lock-*"))
     text = json.dumps(answers, indent=1, sort_keys=True, default=str).replace(str(repo), "/REPO")
     (OUT / "answers.json").write_text(text + "\n")
     # paths inside the copied files point at the temp repo; make them stable

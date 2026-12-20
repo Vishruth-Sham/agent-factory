@@ -146,11 +146,10 @@ struct ScreenView: View {
     @Environment(AppModel.self) var app
     let repo: RepoModel
     var body: some View {
-        if !repo.snap.harnessInstalled {
-            VStack(spacing: 10) {
-                EmptyCard(title: "agent-factory isn’t installed in this repo.")
-                CommandText(text: "python3 install.py \(repo.root.path) --prefix <KEY>")
-            }
+        if repo.snap.oldInstall {
+            RepoSetupCard(repo: repo, migrate: true)
+        } else if !repo.snap.harnessInstalled {
+            RepoSetupCard(repo: repo, migrate: false)
         } else if let key = app.landTicket {
             LandView(repo: repo, key: key)
         } else if let key = app.selectedTicket {
@@ -248,10 +247,57 @@ struct PoppedTerminal: View {
     }
 }
 
+/// Set up (no agentops/config yet) or Migrate (agent-factory's code still inside the repo).
+struct RepoSetupCard: View {
+    @Environment(AppModel.self) var app
+    let repo: RepoModel
+    let migrate: Bool
+    @Local private var busy = false
+    @Local private var output = ""
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if migrate {
+                EmptyCard(title: "\(repo.name) still has agent-factory’s code inside it.",
+                          message: "Migrate takes the old code out of the repo (hooks, role prompts, skills, agentops/bin and lib, scripts/verify), keeps any file you edited and lists it, splits sessions.tsv and moves the project section into CLAUDE.md. Tickets and records are not touched. It leaves one commit for you to make. Stop the team first.",
+                          action: action)
+            } else {
+                EmptyCard(title: "\(repo.name) isn’t set up for agent-factory.",
+                          message: "Set Up adds the team’s settings and empty record folders under agentops/ and a few .gitignore lines. agent-factory’s code stays in ~/.agent-factory.",
+                          action: action)
+            }
+            if !output.isEmpty {
+                ScrollView { Text(output).font(Theme.mono).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxWidth: 640, maxHeight: 260).padding(.bottom, Space.l)
+            }
+        }
+    }
+
+    var action: (String, () -> Void)? {
+        if busy { return nil }
+        let path = repo.root.path
+        return migrate ? ("Migrate", { start(["migrate", path]) }) : ("Set Up", { start(["init", path]) })
+    }
+
+    func start(_ args: [String]) {
+        Task { await go(args) }
+    }
+
+    func go(_ args: [String]) async {
+        busy = true
+        let r = await app.af(args, cwd: repo.root)
+        output = [r.out, r.err].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        busy = false
+        repo.reload()
+    }
+}
+
 struct BlockingCard: View {
+    @Environment(AppModel.self) var app
     let problem: String
     var body: some View {
         switch problem {
+        case "harness": EmptyCard(title: "agent-factory couldn’t be installed.", message: "The app installs agent-factory’s code in ~/.agent-factory. \(app.harnessError)")
         case "tmux": EmptyCard(title: "tmux isn’t installed.", message: "The app needs tmux 3.2 or later on your PATH. Install it with Homebrew: brew install tmux")
         case "tmux-old": EmptyCard(title: "tmux is too old.", message: "The live terminal needs tmux 3.2 or later (new-session -f). Upgrade with: brew upgrade tmux")
         default: EmptyCard(title: "python3 isn’t installed.", message: "agent-factory’s scripts need python3 on your PATH. Install it from python.org or with Homebrew.")
@@ -262,7 +308,7 @@ struct BlockingCard: View {
 struct NoRepoView: View {
     @Environment(AppModel.self) var app
     var body: some View {
-        EmptyCard(title: "Open a repo", message: "Choose a git repository that has agent-factory installed.",
+        EmptyCard(title: "Open a repo", message: "Choose a git repository. If it isn’t set up for agent-factory yet, the app sets it up (settings and record folders only; no code goes into the repo).",
                   action: ("Open Repo…", { OpenRepo.run(app) }))
     }
 }

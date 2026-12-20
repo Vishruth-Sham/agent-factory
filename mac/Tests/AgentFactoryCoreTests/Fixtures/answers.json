@@ -1,8 +1,8 @@
 {
  "away_minutes": 10,
- "brief": "qa: crashed (no SessionEnd). Resume: agentops/bin/agent resume qa\nreview waiting: WEB-002 from eng-cart\nuntriaged: WEB-004 Checkout button double-submits\nblocked: WEB-005 (eng-api) on WEB-002",
+ "brief": "qa: crashed (no SessionEnd). Resume: af agent resume qa\nreview waiting: WEB-002 from eng-cart\nuntriaged: WEB-004 Checkout button double-submits\nblocked: WEB-005 (eng-api) on WEB-002",
  "commits": [
-  "c66e048b57931452e1ab7eb30d8dbf11041e688b"
+  "30021b88af15a9c70005574aa2b09b591e912e83"
  ],
  "config": {
   "codex_approval": "on-request",
@@ -10,6 +10,7 @@
   "codex_model": "",
   "codex_network": "yes",
   "codex_sandbox": "workspace-write",
+  "format": "2",
   "main_branch": "main",
   "protected": "vendor/*",
   "remote": "origin",
@@ -24,7 +25,7 @@
    "free": false,
    "lead": "lead-web",
    "name": "eng-cart",
-   "since": "2026-12-19T20:47:26+05:30",
+   "since": "2026-12-20T07:23:30+00:00",
    "state": "idle"
   },
   {
@@ -34,7 +35,7 @@
    "free": false,
    "lead": "lead-web",
    "name": "eng-search",
-   "since": "2026-12-19T20:47:26+05:30",
+   "since": "2026-12-20T07:23:30+00:00",
    "state": "working"
   },
   {
@@ -44,7 +45,7 @@
    "free": false,
    "lead": "lead-api",
    "name": "eng-api",
-   "since": "2026-12-19T20:47:26+05:30",
+   "since": "2026-12-20T07:23:30+00:00",
    "state": "idle"
   },
   {
@@ -52,7 +53,7 @@
    "free": true,
    "lead": "lead-web",
    "name": "eng-pay",
-   "since": "2026-12-19T20:47:26+05:30",
+   "since": "2026-12-20T07:23:30+00:00",
    "state": "idle"
   },
   {
@@ -60,7 +61,7 @@
    "free": false,
    "lead": "lead-web",
    "name": "eng-old",
-   "since": "2026-12-19T20:47:26+05:30",
+   "since": "2026-12-20T07:23:30+00:00",
    "state": "ended"
   }
  ],
@@ -68,13 +69,13 @@
   "WEB-002": [],
   "WEB-003": [
    "COMMIT: must be the full 40-character SHA",
-   "RESULT: paste the runner's own summary line with counts (the VERIFY RESULT line from scripts/verify)"
+   "RESULT: paste the runner's own summary line with counts (the VERIFY RESULT line from af verify)"
   ]
  },
  "inbox": {
   "eng-search": [
    {
-    "at": "2026-12-19T20:47:26+05:30",
+    "at": "2026-12-20T07:23:31+00:00",
     "from": "human",
     "text": "keep the debounce under 200 ms",
     "ticket": "WEB-003"
@@ -145,19 +146,19 @@
  },
  "notes": [
   {
-   "at": "2026-12-19T20:47:26+05:30",
+   "at": "2026-12-20T07:23:30+00:00",
    "text": "Discounts are per line, not per order.\nSee docs/prices.csv.",
    "ticket": "WEB-002",
    "who": "eng-cart"
   },
   {
-   "at": "2026-12-19T20:47:26+05:30",
+   "at": "2026-12-20T07:23:31+00:00",
    "text": "Search API returns 429 under load.",
    "ticket": "",
    "who": "eng-search"
   },
   {
-   "at": "2026-12-19T20:47:26+05:30",
+   "at": "2026-12-20T07:23:31+00:00",
    "text": "Filed WEB-004: checkout double-submits on slow networks.",
    "ticket": "WEB-004",
    "who": "qa"
@@ -230,20 +231,20 @@
   "scrum-master": "idle"
  },
  "ticket_bodies": {
-  "WEB-001": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (epic, in-progress)\n",
-  "WEB-002": "## Description\nGoal. Apply line discounts before summing.\n\nAcceptance:\n- totals match the price sheet\n\n## Comments\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 Use the price sheet in docs/prices.csv.\n  @eng-cart check rounding.\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 assignee nobody \u2192 eng-cart\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 status todo \u2192 in-progress\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 commented\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 link blocks WEB-005\n- 2026-12-19T20:47:26+05:30 \u00b7 eng-cart \u00b7 status in-progress \u2192 in-review\n",
-  "WEB-003": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 assignee nobody \u2192 eng-search\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 status todo \u2192 in-progress\n",
-  "WEB-004": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (bug, backlog)\n",
-  "WEB-005": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 assignee nobody \u2192 eng-api\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 link blocked-by WEB-002\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 status todo \u2192 blocked\n",
-  "WEB-006": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (chore, todo)\n",
-  "WEB-007": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (spike, todo)\n",
-  "WEB-008": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-19T20:47:25+05:30 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-19T20:47:26+05:30 \u00b7 human \u00b7 status todo \u2192 wontfix; reason: banner removed by marketing\n"
+  "WEB-001": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 created (epic, in-progress)\n",
+  "WEB-002": "## Description\nGoal. Apply line discounts before summing.\n\nAcceptance:\n- totals match the price sheet\n\n## Comments\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 Use the price sheet in docs/prices.csv.\n  @eng-cart check rounding.\n\n## History\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 assignee nobody \u2192 eng-cart\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 status todo \u2192 in-progress\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 commented\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 link blocks WEB-005\n- 2026-12-20T07:23:30+00:00 \u00b7 eng-cart \u00b7 status in-progress \u2192 in-review\n",
+  "WEB-003": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 assignee nobody \u2192 eng-search\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 status todo \u2192 in-progress\n",
+  "WEB-004": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 created (bug, backlog)\n",
+  "WEB-005": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 assignee nobody \u2192 eng-api\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 link blocked-by WEB-002\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 status todo \u2192 blocked\n",
+  "WEB-006": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 created (chore, todo)\n",
+  "WEB-007": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 created (spike, todo)\n",
+  "WEB-008": "## Description\n(to be written)\n\n## Comments\n\n## History\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 created (task, todo)\n- 2026-12-20T07:23:30+00:00 \u00b7 human \u00b7 status todo \u2192 wontfix; reason: banner removed by marketing\n"
  },
  "tickets": {
   "WEB-001": {
    "assignee": "",
    "component": "",
-   "created": "2026-12-19T20:47:25+05:30",
+   "created": "2026-12-20T07:23:30+00:00",
    "epic": "",
    "fixed_in": "",
    "key": "WEB-001",
@@ -254,13 +255,13 @@
    "status": "in-progress",
    "title": "Checkout v2",
    "type": "epic",
-   "updated": "2026-12-19T20:47:25+05:30",
+   "updated": "2026-12-20T07:23:30+00:00",
    "verify": ""
   },
   "WEB-002": {
    "assignee": "eng-cart",
    "component": "cart",
-   "created": "2026-12-19T20:47:25+05:30",
+   "created": "2026-12-20T07:23:30+00:00",
    "epic": "WEB-001",
    "fixed_in": "",
    "key": "WEB-002",
@@ -271,13 +272,13 @@
    "status": "in-review",
    "title": "Cart total ignores discounts",
    "type": "task",
-   "updated": "2026-12-19T20:47:26+05:30",
+   "updated": "2026-12-20T07:23:30+00:00",
    "verify": ""
   },
   "WEB-003": {
    "assignee": "eng-search",
    "component": "",
-   "created": "2026-12-19T20:47:25+05:30",
+   "created": "2026-12-20T07:23:30+00:00",
    "epic": "",
    "fixed_in": "",
    "key": "WEB-003",
@@ -288,13 +289,13 @@
    "status": "in-progress",
    "title": "Search box debounce",
    "type": "task",
-   "updated": "2026-12-19T20:47:26+05:30",
+   "updated": "2026-12-20T07:23:30+00:00",
    "verify": ""
   },
   "WEB-004": {
    "assignee": "",
    "component": "",
-   "created": "2026-12-19T20:47:25+05:30",
+   "created": "2026-12-20T07:23:30+00:00",
    "epic": "",
    "fixed_in": "",
    "key": "WEB-004",
@@ -305,13 +306,13 @@
    "status": "backlog",
    "title": "Checkout button double-submits",
    "type": "bug",
-   "updated": "2026-12-19T20:47:25+05:30",
+   "updated": "2026-12-20T07:23:30+00:00",
    "verify": ""
   },
   "WEB-005": {
    "assignee": "eng-api",
    "component": "",
-   "created": "2026-12-19T20:47:25+05:30",
+   "created": "2026-12-20T07:23:30+00:00",
    "epic": "",
    "fixed_in": "",
    "key": "WEB-005",
@@ -322,13 +323,13 @@
    "status": "blocked",
    "title": "Rate-limit the orders API",
    "type": "task",
-   "updated": "2026-12-19T20:47:26+05:30",
+   "updated": "2026-12-20T07:23:30+00:00",
    "verify": ""
   },
   "WEB-006": {
    "assignee": "",
    "component": "",
-   "created": "2026-12-19T20:47:25+05:30",
+   "created": "2026-12-20T07:23:30+00:00",
    "epic": "",
    "fixed_in": "",
    "key": "WEB-006",
@@ -339,13 +340,13 @@
    "status": "todo",
    "title": "Bump test runner",
    "type": "chore",
-   "updated": "2026-12-19T20:47:25+05:30",
+   "updated": "2026-12-20T07:23:30+00:00",
    "verify": ""
   },
   "WEB-007": {
    "assignee": "",
    "component": "",
-   "created": "2026-12-19T20:47:25+05:30",
+   "created": "2026-12-20T07:23:30+00:00",
    "epic": "",
    "fixed_in": "",
    "key": "WEB-007",
@@ -356,13 +357,13 @@
    "status": "todo",
    "title": "Payment provider options",
    "type": "spike",
-   "updated": "2026-12-19T20:47:25+05:30",
+   "updated": "2026-12-20T07:23:30+00:00",
    "verify": ""
   },
   "WEB-008": {
    "assignee": "",
    "component": "",
-   "created": "2026-12-19T20:47:25+05:30",
+   "created": "2026-12-20T07:23:30+00:00",
    "epic": "",
    "fixed_in": "",
    "key": "WEB-008",
@@ -373,7 +374,7 @@
    "status": "wontfix",
    "title": "Old promo banner",
    "type": "task",
-   "updated": "2026-12-19T20:47:26+05:30",
+   "updated": "2026-12-20T07:23:30+00:00",
    "verify": ""
   }
  },

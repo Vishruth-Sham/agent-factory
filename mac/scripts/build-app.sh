@@ -25,6 +25,11 @@ for b in "$BIN"/*.bundle; do [ -e "$b" ] && cp -R "$b" "$APP/Contents/Resources/
 # app icon (scripts/make-icon.swift) and the bundled fonts (Inter, JetBrains Mono; OFL)
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp -R Resources/Fonts "$APP/Contents/Resources/Fonts"
+# agent-factory itself: the app installs it into ~/.agent-factory at every launch. Agents never run
+# it from inside the bundle, which can be moved or replaced while they run.
+mkdir -p "$APP/Contents/Resources/agent-factory"
+cp ../install.py "$APP/Contents/Resources/agent-factory/install.py"
+rsync -a --exclude __pycache__ --exclude '*.pyc' --exclude .DS_Store ../harness "$APP/Contents/Resources/agent-factory/"
 VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

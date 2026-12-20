@@ -1,6 +1,6 @@
 #!/bin/sh
 # A fake agent-factory team in tmux, for testing the app's terminal, previews and pane discovery
-# without Claude Code or Codex. Same layout as agentops/bin/agent: session `agents`, window 0
+# without Claude Code or Codex. Same layout as `af agent`: session `agents`, window 0
 # `dashboard`, then one window per agent named after it, each pane tagged with @name/@ticket/@status,
 # remain-on-exit on.
 #
@@ -36,7 +36,7 @@ add() { # name ticket status [command]
   $T set -w -t "$pane" automatic-rename off
   $T set -w -t "$pane" remain-on-exit on
 }
-add lead-web WEB-002 "waiting for you" "printf 'lead-web · reviewing WEB-002\\n\\nBash(agentops/bin/land WEB-002)\\n\\nDo you want to proceed?\\n  1. Yes\\n  2. No, and tell Claude what to do differently\\n> '; exec cat -u"
+add lead-web WEB-002 "waiting for you" "printf 'lead-web · reviewing WEB-002\\n\\nBash(af land WEB-002)\\n\\nDo you want to proceed?\\n  1. Yes\\n  2. No, and tell Claude what to do differently\\n> '; exec cat -u"
 add eng-cart WEB-002 working
 add eng-search WEB-003 idle
 for extra in ${FAKE_EXTRA:-}; do add "$extra" "" idle; done

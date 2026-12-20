@@ -235,7 +235,7 @@ public struct Team: Sendable {
             if s.role == "lead" { continue }
             _ = leadOfTicket
             switch status {
-            case .crashed: out.append("\(name): crashed (no SessionEnd). Resume: agentops/bin/agent resume \(name)")
+            case .crashed: out.append("\(name): crashed (no SessionEnd). Resume: af agent resume \(name)")
             case .stale(let m): out.append("\(name): stale (\(m)m quiet) on \(s.ticket.isEmpty ? "no ticket" : s.ticket)")
             case .waitingOnYou, .needsYou: out.append("\(name): waiting for the human")
             default: break
@@ -262,7 +262,7 @@ public struct Team: Sendable {
     // MARK: land
 
     /// The ticket a waiting lead asks to land, in the spec's order: the state file's asked_ticket,
-    /// then last_action / asked_command naming `bin/land <KEY>` or `ticket close <KEY>`, then the
+    /// then last_action / asked_command naming `af land <KEY>` (or the old `bin/land`) or `ticket close <KEY>`, then the
     /// command on the lead's visible prompt, then the lead's only in-review ticket.
     public func askedTicket(_ s: TeamSession, paneText: String? = nil) -> String? {
         if !s.state.askedTicket.isEmpty { return s.state.askedTicket.uppercased() }
@@ -280,6 +280,6 @@ public struct Team: Sendable {
         guard s.status.isWaiting else { return false }
         let text = s.state.askedCommand + " " + s.lastAction
         return text.hasPrefix("Approval gate") || text.contains("Approval gate")
-            || text.matches("bin/land|ticket close|ticket move \\S+ done")
+            || text.matches("bin/land|\\baf land|ticket close|ticket move \\S+ done")
     }
 }

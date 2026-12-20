@@ -1,4 +1,9 @@
 # agent-factory settings for this project. `key = value`; anything left out takes its default.
+# The code is not in the repo (it lives in ~/.agent-factory); this file, roles.tsv and ownership.tsv
+# are the team's settings, committed so every teammate's sessions follow the same rules.
+
+# The repo layout agent-factory reads and writes. Don't edit: `af migrate` sets it.
+format = 2
 
 # Ticket keys are <prefix>-NNN, e.g. AF-001. Pick it before the first ticket: it is part of every key.
 ticket_prefix = WEB
@@ -16,7 +21,8 @@ protected = vendor/*
 # teams never share windows. AGENTOPS_TMUX_SESSION overrides it for one shell.
 tmux_session = agents-shop-web
 
-# Codex sessions: roles with runtime codex in roles.tsv, or `agent start <name> --runtime codex`.
+# Codex sessions are parked in this version (they need files in the repo); these keys wait for them.
+# Codex sessions: roles with runtime codex in roles.tsv, or `af agent start <name> --runtime codex`.
 # codex_model: the model they use when roles.tsv names a Claude model; empty = Codex's own default.
 codex_model =
 # Sandbox and approvals for Codex sessions. workspace-write lets a session write its own folder
@@ -25,7 +31,7 @@ codex_sandbox = workspace-write
 codex_approval = on-request
 codex_network = yes
 # Codex runs a project's hooks only once you have reviewed them (/hooks), and again after every
-# change. bypass: sessions started by agentops/bin/agent run them without that review
+# change. bypass: sessions started by `af agent` run them without that review
 # (--dangerously-bypass-hook-trust), so an upgrade never silently turns the guards off.
 # review: you trust them yourself in Codex; until you do, Codex sessions run without guards.
 codex_hook_trust = bypass
