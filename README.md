@@ -83,3 +83,7 @@ Choose **Open Repo** in the app and select your project. Open **Board**, create 
 | [![Pre-checks for the cart fix and the lead’s approval prompt](docs/media/review.png)](docs/media/review.png) | [![Live search tests beside the team canvas](docs/media/terminal.png)](docs/media/terminal.png) |
 
 [Mac app guide](mac/README.md) · [Roles, tickets and guardrails](harness/README.md)
+
+## License
+
+[MIT](LICENSE). The bundled Inter and JetBrains Mono fonts keep their own licences, in `mac/Resources/Fonts/`.
