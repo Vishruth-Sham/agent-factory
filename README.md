@@ -87,3 +87,7 @@ Choose **Open Repo** in the app and select your project. Open **Board**, create 
 ## License
 
 [MIT](LICENSE). The bundled Inter and JetBrains Mono fonts keep their own licences, in `mac/Resources/Fonts/`.
+
+---
+
+Built by [Vishruth Shambhat](https://vshamb.dev). More about this one [on my site](https://vshamb.dev/projects/agent-factory).
