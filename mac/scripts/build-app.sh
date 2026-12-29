@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build "Agent Factory.app" from source (no Xcode needed: the Command Line Tools are enough).
 #
-#   scripts/build-app.sh            → build/Agent Factory.app (release, ad-hoc signed)
+#   scripts/build-app.sh            → build/out.noindex/Agent Factory.app (release, ad-hoc signed)
 #   scripts/build-app.sh --debug    → debug build
-#   scripts/build-app.sh --install  → also copy it to /Applications (or ~/Applications) and open it
+#   scripts/build-app.sh --install  → move it to /Applications (or ~/Applications) and open it
 #
 # The app is not sandboxed (it runs tmux, python3, git and gh) and is signed ad hoc; for a
 # Developer ID build, re-sign the bundle with your identity and notarize it.
@@ -16,7 +16,9 @@ for a in "$@"; do
 done
 swift build -c "$CONFIG" --product AgentFactory
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
-APP="build/Agent Factory.app"
+# .noindex keeps Spotlight from listing the build next to the installed app
+APP="build/out.noindex/Agent Factory.app"
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/AgentFactory" "$APP/Contents/MacOS/AgentFactory"
@@ -59,8 +61,15 @@ if [ "$INSTALL" = 1 ]; then
   osascript -e 'quit app id "dev.agent-factory.mac"' >/dev/null 2>&1 || true
   rm -rf "$DEST/Agent Factory.app"
   cp -R "$APP" "$DEST/Agent Factory.app"
+  # keep only the installed copy, so the Mac never lists Agent Factory twice (the second path is where
+  # older versions of this script left the app)
+  for old in "$APP" "build/Agent Factory.app"; do
+    [ -e "$old" ] || continue
+    "$LSREGISTER" -u "$(pwd)/$old" >/dev/null 2>&1 || true
+    rm -rf "$old"
+  done
   # register with Launch Services so Spotlight, Launchpad and the Dock pick up the icon at once
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/Agent Factory.app" >/dev/null 2>&1 || true
+  "$LSREGISTER" -f "$DEST/Agent Factory.app" >/dev/null 2>&1 || true
   echo "installed: $DEST/Agent Factory.app"
   open "$DEST/Agent Factory.app"
 fi

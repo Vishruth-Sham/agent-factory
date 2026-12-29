@@ -16,8 +16,8 @@ without `agentops/config` shows **Set Up** (`af init`); one with the old in-repo
 
 Needs macOS 14+, the Command Line Tools (no Xcode), tmux 3.2+ and python3.
 
-    scripts/build-app.sh            # → build/Agent Factory.app (release, ad-hoc signed)
-    scripts/build-app.sh --install  # same, then copy to /Applications and open it
+    scripts/build-app.sh            # → build/out.noindex/Agent Factory.app (release, ad-hoc signed)
+    scripts/build-app.sh --install  # same, then move to /Applications and open it
     swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
                                     # parser golden tests (the flag finds swift-testing's macros without Xcode)
     swift run TermCheck <socket>  # Phase 1 tmux check (run scripts/fake-team.sh <socket> first)
@@ -26,7 +26,7 @@ Needs macOS 14+, the Command Line Tools (no Xcode), tmux 3.2+ and python3.
 
     python3 scripts/make-fixtures.py --keep /tmp/demo      # a throwaway shop-web repo
     scripts/fake-team.sh afdemo agents-shop-web            # fake agents in tmux (session name: tmux_session in its config)
-    AFAPP_TMUX_SOCKET=afdemo AFAPP_REPO=/tmp/demo/shop-web "build/Agent Factory.app/Contents/MacOS/AgentFactory"
+    AFAPP_TMUX_SOCKET=afdemo AFAPP_REPO=/tmp/demo/shop-web "build/out.noindex/Agent Factory.app/Contents/MacOS/AgentFactory"
 
 ## Recording a demo
 
