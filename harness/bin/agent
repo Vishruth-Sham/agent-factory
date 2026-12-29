@@ -37,6 +37,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -82,13 +83,32 @@ def lead_for(name: str, role: str, ticket: str | None, explicit: str | None) -> 
     return (t or {}).get("lead", "")
 
 
+def first_commit(root: Path) -> None:
+    """Give a repo with no commits an empty first one, so a worktree has something to branch from."""
+    # Decision: an empty commit, made without touching the index or the files. Rejected: refusing
+    # (a new repo could not start an engineer at all), committing the folder's files (they are the
+    # human's to commit), and `git worktree add --orphan` (a branch with no shared history, which
+    # can't be merged).
+    tree = c.run(["git", "hash-object", "-t", "tree", "-w", "/dev/null"], cwd=root)
+    made = c.run(["git", "commit-tree", tree.stdout.strip(), "-m", "Initial commit"], cwd=root)
+    if made.returncode != 0:
+        c.fail("the repository has no commits yet, and git could not make the first one: "
+               f"{made.stderr.strip()}")
+    # The empty old value makes git refuse if a commit appeared meanwhile.
+    moved = c.run(["git", "update-ref", "-m", "commit (initial): Initial commit", "HEAD", made.stdout.strip(), ""],
+                  cwd=root)
+    if moved.returncode != 0 and not c.git("rev-parse", "--verify", "HEAD", cwd=root):
+        c.fail(f"the repository has no commits yet, and git could not make the first one: {moved.stderr.strip()}")
+    print("the repository had no commits: made an empty first commit to branch from (your files are untouched)")
+
+
 def ensure_worktree(name: str) -> Path:
     root = c.main_root()
     path = root / ".worktrees" / name
     if path.exists():
         return path
-    if not c.git("rev-parse", "HEAD", cwd=root):
-        c.fail("the repository has no commits yet; make the first commit before starting engineers")
+    if not c.git("rev-parse", "--verify", "HEAD", cwd=root):
+        first_commit(root)
     branch = f"wt/{name}"
     exists = c.git("rev-parse", "--verify", branch, cwd=root)
     args = ["worktree", "add", str(path), branch] if exists else ["worktree", "add", "-b", branch, str(path), "HEAD"]
@@ -384,7 +404,11 @@ def cmd_start(a) -> None:
         codex_preflight()
     p = pane_for(name)
     if p and not p["dead"]:
+        if c.pane_asks_trust(p["id"]):
+            c.fail(f"{name} is already open and waits for you: Claude Code asks whether you trust this folder. "
+                   "Answer in its window (`af agent attach`, or its terminal in the Mac app)")
         c.fail(f"{name} is already running (pane {p['id']}); use `af agent resume {name}` after it exits")
+    before = (c.latest_by_name(name) or {}).get("session_id", "")
     cwd = ensure_worktree(name) if conf["worktree"] else c.main_root()
     model = a.model or conf["model"]
     effort = a.effort or conf["effort"]
@@ -398,10 +422,33 @@ def cmd_start(a) -> None:
         pin_name(pid, name)
     else:
         pid = new_pane(name, cwd, cmd)
-    if a.ticket:
-        tmux("set", "-p", "-t", pid, "@ticket", a.ticket)
+    # Kept on the pane, so `resume` can start it again if it exits before its session registers.
+    for option, value in (("@ticket", a.ticket or ""), ("@role", role), ("@lead", lead)):
+        tmux("set", "-p", "-t", pid, option, value)
     on = " on codex" if runtime == "codex" else ""
-    print(f"started {name} ({role}, {model}·{effort}{on}{', lead ' + lead if lead else ''}) in {cwd} — pane {pid}")
+    print(f"started {name} ({role}, {model}·{effort}{on}{', lead ' + lead if lead else ''}) in {cwd} — pane {pid}",
+          flush=True)
+    if runtime == "claude":
+        say_if_stuck(name, pid, before)
+
+
+def say_if_stuck(name: str, pid: str, before: str, wait: float = 5) -> None:
+    """After a launch: say so when Claude Code asks about the folder, or exits, instead of starting.
+    Returns as soon as the session registers (its id is no longer `before`)."""
+    until = time.monotonic() + wait
+    while time.monotonic() < until:
+        if (c.latest_by_name(name) or {}).get("session_id", "") != before:
+            return
+        p = pane_for(name)
+        if not p or p["dead"]:
+            print(f"warning: {name} exited right away; its window shows why (`af agent attach`)", file=sys.stderr)
+            return
+        if c.pane_asks_trust(pid):
+            print(f"{name} waits for you: Claude Code asks whether you trust this folder. Open its window "
+                  "(`af agent attach`, or its terminal in the Mac app) and choose \"Yes, I trust this folder\". "
+                  "Enter alone picks \"No, exit\".")
+            return
+        time.sleep(0.2)
 
 
 def resume_settings(role: str, row: dict, conf: dict) -> tuple[str, str]:
@@ -417,6 +464,14 @@ def resume_settings(role: str, row: dict, conf: dict) -> tuple[str, str]:
 
 def cmd_resume(a) -> None:
     row = c.latest_by_name(a.name)
+    p = pane_for(a.name)
+    if not row and p:
+        # It exited before its session registered ("No, exit" to the trust question): nothing to
+        # resume, so start it again as it was. A window that is still open is refused by cmd_start.
+        shown = tmux("display-message", "-p", "-t", p["id"], c.tmux_format("@role", "@ticket", "@lead"))
+        role, ticket, lead = c.tmux_fields(shown.stdout.strip("\n"), 3)
+        return cmd_start(argparse.Namespace(name=a.name, role=role or None, ticket=ticket or None, model=None,
+                                            effort=None, prompt=None, lead=lead or None, runtime=None))
     if not row:
         c.fail(f"no session named {a.name} in agentops/sessions.tsv")
     role = row.get("role") or role_for(a.name, None)
@@ -514,7 +569,11 @@ def cmd_up(a) -> None:
     started = []
     # Every lead that was open or has work in flight comes back below. With no lead at all yet,
     # start the first one, `lead`; more are started by name (agent start lead-<area>).
-    if not c.leads():
+    lead_pane = pane_for("lead")
+    if not c.leads() and lead_pane and not lead_pane["dead"]:
+        # Its window is open but its session has not registered yet.
+        say_if_stuck("lead", lead_pane["id"], "", wait=1)
+    elif not c.leads():
         cmd_start(argparse.Namespace(name="lead", role="lead", ticket=None, model=None, effort=None,
                                      prompt=None, lead=None, runtime=None))
         started.append("lead")
@@ -552,7 +611,8 @@ def cmd_down(a) -> None:
             # "Yes"). A session showing a prompt or a half-typed draft gets the checkpoint in its
             # inbox instead, at the start of its next turn.
             shown = tmux("capture-pane", "-p", "-t", p["id"])
-            if shown.returncode != 0 or screen.parse_prompt(shown.stdout) or screen.draft(shown.stdout):
+            if shown.returncode != 0 or screen.parse_prompt(shown.stdout) or screen.asks_trust(shown.stdout) \
+                    or screen.draft(shown.stdout):
                 c.inbox_put(p["name"], "human", msg)
                 queued.append(p["name"])
                 continue

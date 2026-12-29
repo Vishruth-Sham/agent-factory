@@ -96,6 +96,22 @@ def parse_prompt(screen: str) -> dict | None:
             "digest": digest(text), "complete": not problem, "problem": problem}
 
 
+# In a worktree the answer goes on: "Yes, I trust this folder and its repository".
+TRUST = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s+)?Yes, I trust this folder\b")
+TRUST_NO = re.compile(r"^\s*(?:❯\s*)?(?:\d\.\s+)?No, exit\s*$")
+
+
+def asks_trust(screen: str) -> bool:
+    """Claude Code's first question in a folder it has not run in: "do you trust this folder?".
+
+    It comes before the session exists (no hook has run, so no registry row and no state), and its
+    highlighted answer is "No, exit": an Enter typed here closes the agent."""
+    # Decision: report it, never answer it. Rejected: pressing "Yes" for the human, or marking the
+    # folder trusted in Claude Code's own settings: that question is Claude Code asking the person.
+    last = [l for l in screen.splitlines() if l.strip()][-(3 + MAX_FOOTER):]
+    return any(TRUST.match(l) for l in last) and any(TRUST_NO.match(l) for l in last)
+
+
 def draft(screen: str) -> str:
     """Text already typed into Claude Code's input line (between its two rules), or ''.
 

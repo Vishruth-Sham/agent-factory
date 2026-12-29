@@ -5,6 +5,19 @@ public struct TmuxPane: Equatable, Sendable, Hashable {
     public var name: String, ticket: String, status: String
     public var dead: Bool
     public var deadStatus: Int?
+    /// Claude Code's "do you trust this folder?" is on screen (RepoModel looks; `panes()` does not).
+    public var asksTrust = false
+}
+
+/// Claude Code's first question in a folder it has not run in, as `asks_trust` in harness/lib/screen.py
+/// reads it: both answers within the last few lines of the screen.
+public func screenAsksTrust(_ screen: String) -> Bool {
+    let last = screen.components(separatedBy: "\n")
+        .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(6)
+    func has(_ answer: String) -> Bool {
+        last.contains { $0.matches("^\\s*(?:❯\\s*)?(?:\\d\\.\\s+)?\(answer)\\b") }
+    }
+    return has("Yes, I trust this folder") && has("No, exit")
 }
 
 /// Runs a program and collects its output. Arguments are always an array: nothing goes through a shell.
@@ -94,6 +107,16 @@ public struct TmuxBridge: Sendable {
     /// The last `lines` lines of a pane, with colour escapes (`-e`) for a terminal-styled preview.
     public func capture(_ pane: String, lines: Int = 40, escapes: Bool = true) -> String {
         run(["capture-pane", "-p", "-J"] + (escapes ? ["-e"] : []) + ["-t", pane, "-S", "-\(lines)"]).out
+    }
+
+    /// `panes`, with `asksTrust` read from the screen of each live pane that `check` picks.
+    public func markingTrust(_ panes: [TmuxPane], check: (TmuxPane) -> Bool) -> [TmuxPane] {
+        panes.map { p in
+            guard !p.dead, check(p) else { return p }
+            var q = p
+            q.asksTrust = screenAsksTrust(run(["capture-pane", "-p", "-t", p.paneId]).out)
+            return q
+        }
     }
 
     /// A pane's whole scrollback, plain text, for the History view.

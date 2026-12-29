@@ -698,6 +698,28 @@ def tmux_fields(line: str, count: int) -> list[str]:
     return (line.split(TMUX_SEP, count - 1) + [""] * count)[:count]
 
 
+def team_panes() -> list[dict]:
+    """The live, named panes of this repo's tmux session: {"id", "name", "role"}; [] without tmux."""
+    try:
+        proc = run(["tmux", "list-panes", "-s", "-t", tmux_target(), "-F",
+                    tmux_format("pane_id", "pane_dead", "@name", "@role")])
+    except OSError:
+        return []
+    rows = [tmux_fields(line, 4) for line in proc.stdout.splitlines()] if proc.returncode == 0 else []
+    return [{"id": pid, "name": name, "role": role} for pid, dead, name, role in rows
+            if name and dead != "1" and name not in ("dashboard", "needs-me")]
+
+
+def pane_asks_trust(pane: str) -> bool:
+    """Whether the pane shows Claude Code's "do you trust this folder?" question right now."""
+    import screen
+    proc = run(["tmux", "capture-pane", "-p", "-t", pane])
+    return proc.returncode == 0 and screen.asks_trust(proc.stdout)
+
+
+TRUST_ASK = "Claude Code asks: do you trust this folder?"
+
+
 def tmux_set(option: str, value: str) -> None:
     """Set a pane option on this session's tmux pane, if it runs in one."""
     pane = os.environ.get("TMUX_PANE")

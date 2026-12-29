@@ -47,6 +47,10 @@ struct AnswerBar<Trailing: View>: View {
     }
 
     var body: some View {
+        if s.asksTrust { TrustAsk(s: s) } else { answers }
+    }
+
+    var answers: some View {
         VStack(alignment: .leading, spacing: large ? Space.s : 6) {
             promptView
             HStack(spacing: 6) {
@@ -177,6 +181,22 @@ struct AnswerBar<Trailing: View>: View {
             outcome = (false, res?.refused ?? (r.err.isEmpty ? r.out : r.err).trimmed)
         }
         await refresh()
+    }
+}
+
+/// Claude Code's "do you trust this folder?", which only the person answers, in Claude Code itself:
+/// the button opens the agent's terminal with the keyboard on it.
+struct TrustAsk: View {
+    @Environment(AppModel.self) var app
+    let s: TeamSession
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Claude asks if you trust this folder").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                .lineLimit(2)
+            Button("Answer…") { app.typeRequest = s.id; app.openTerminal(s.id) }
+                .buttonStyle(.primary)
+                .help("Open \(s.displayName)’s terminal, ready to type: press ↓, then Return, to say yes")
+        }
     }
 }
 

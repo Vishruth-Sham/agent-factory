@@ -113,7 +113,13 @@ enum OpenRepo {
         switch app.addRepo(url) {
         case .added: break
         case .notGit:
-            alert("That folder isn’t a git repository.", "")
+            guard confirm("\(url.lastPathComponent) isn’t a git repository. Make it one?",
+                          "Agents work on git branches. This runs git init in the folder, then adds the team’s settings under agentops/ and a few .gitignore lines. Your files aren’t changed or committed.",
+                          button: "Make Repo and Set Up") else { return }
+            Task {
+                let r = await app.setUpRepo(url, makeGit: true)
+                if !r.ok { alert("Set up failed", (r.out + r.err).trimmingCharacters(in: .whitespacesAndNewlines)) }
+            }
         case .oldInstall:
             break  // added anyway (allowOld): the repo shows Migrate
         case .notSetUp(let main):

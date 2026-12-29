@@ -111,9 +111,13 @@ final class RepoModel: Identifiable {
             let newSnap: RepoSnapshot? = load ? await withCheckedContinuation { cont in
                 queue.async { cont.resume(returning: loader.load()) }
             } : nil
+            let team = self.team
             let (list, running): ([TmuxPane], Bool) = await Task.detached {
                 guard let bridge else { return ([], false) }
-                let l = bridge.panes()
+                // Only windows whose session isn't running yet: a team at work costs no captures.
+                let l = bridge.markingTrust(bridge.panes()) {
+                    !$0.name.isEmpty && !Team.nonAgentWindows.contains($0.name) && !team.isRunning($0.name)
+                }
                 return (l, !l.isEmpty || bridge.serverRunning)
             }.value
             if let newSnap { snap = newSnap; lastLoaded = Date() }
@@ -121,9 +125,9 @@ final class RepoModel: Identifiable {
             var map: [String: TmuxPane] = [:]
             for p in list where !p.name.isEmpty { map[p.name] = p }
             panes = map
-            let old = team
-            team = Team(snap, panes: panes)
-            app?.teamChanged(self, from: old, to: team)
+            let old = self.team
+            self.team = Team(snap, panes: panes)
+            app?.teamChanged(self, from: old, to: self.team)
             load = refreshAgain
         } while refreshAgain || load
     }

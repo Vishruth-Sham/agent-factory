@@ -48,6 +48,8 @@ public struct TeamSession: Identifiable, Equatable, Sendable, Hashable {
     public var unreadable: Bool
     public var lead: String
     public var paneDead: Bool
+    /// Claude Code asks whether the folder is trusted; the session starts only after a yes.
+    public var asksTrust = false
 
     public var sessionId: String { row.sessionId }
     public var role: String { row.role }
@@ -105,24 +107,37 @@ public struct Team: Sendable {
         let ticketsByKey = Dictionary(snap.tickets.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         var out: [TeamSession] = []
         for r in rows {
-            let st = snap.states[r.sessionId] ?? SessionStateFile()
+            var st = snap.states[r.sessionId] ?? SessionStateFile()
             let pane = r.name.isEmpty ? nil : panes[r.name]
+            if pane?.asksTrust == true { st = SessionStateFile(raw: ["last_action": Team.trustAsk]) }
             let status = Team.status(st, row: r, clock: clock, away: snap.awayMinutes, pane: pane)
             var lead = r.lead
             if lead.isEmpty, r.role != "lead", let t = ticketsByKey[r.ticket.uppercased()] { lead = t.lead }
             out.append(TeamSession(id: r.name.isEmpty ? r.sessionId : r.name, name: r.name, row: r, state: st,
                                    status: status, sinceMinutes: ISOTime.minutesSince(st.since, now: clock.now),
                                    unreadable: snap.unreadableStates.contains(r.sessionId), lead: lead,
-                                   paneDead: pane?.dead ?? false))
+                                   paneDead: pane?.dead ?? false, asksTrust: pane?.asksTrust ?? false))
         }
         out.sort { $0.row.startedAt < $1.row.startedAt }
         sessions = out
         byName = Dictionary(out.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
     }
 
+    public static let trustAsk = "Claude Code asks: do you trust this folder?"
+
+    /// Whether `name`'s hooks say it runs. If not, its window may be showing the trust question.
+    public func isRunning(_ name: String) -> Bool {
+        guard let s = byName[name], !s.asksTrust else { return false }
+        switch s.status {
+        case .working, .waitingOnYou, .needsYou, .idle, .stale: return true
+        case .starting, .ended, .crashed, .unknown: return false
+        }
+    }
+
     public static let nonAgentWindows: Set<String> = ["dashboard", "needs-me"]
 
     public static func status(_ st: SessionStateFile, row: RegistryRow, clock: Clock, away: Int, pane: TmuxPane?) -> SessionStatus {
+        if pane?.asksTrust == true { return .waitingOnYou }
         if row.sessionId.hasPrefix("pane:") { return pane?.dead == true ? .crashed : .starting }
         let raw = st.state
         if raw != "ended" {

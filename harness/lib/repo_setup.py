@@ -77,6 +77,21 @@ def main_checkout(path: Path) -> Path | None:
     return Path(r.stdout.strip()).parent if r.returncode == 0 else None
 
 
+def main_branch(root: Path) -> str:
+    """The branch work lands on: the remote's default, else `main` if it exists, else `master` if it
+    exists, else (no commits yet) the branch the first commit will be on."""
+    remote = git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    if remote.returncode == 0:
+        return remote.stdout.strip().removeprefix("origin/")
+    for name in ("main", "master"):
+        if git(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}").returncode == 0:
+            return name
+    if git(root, "rev-parse", "--verify", "--quiet", "HEAD").returncode == 0:
+        return "main"  # commits, but on neither: leave the template's value for the human to set
+    unborn = git(root, "symbolic-ref", "--short", "HEAD")
+    return unborn.stdout.strip() or "main"
+
+
 def tracked(root: Path, rel: str) -> bool:
     return git(root, "ls-files", "--error-unmatch", "--", rel).returncode == 0
 
@@ -164,7 +179,9 @@ def init(root: Path, prefix: str | None = None, protected: str | None = None,
     config = root / "agentops" / "config"
     text = config.read_text() if config.exists() else (TEMPLATE / "agentops" / "config").read_text()
     new = text
+    branch = main_branch(root)
     for key, value in (("tmux_session", tmux_session or (session_name(root) if fresh else None)),
+                       ("main_branch", branch if fresh and branch != "main" else None),
                        ("ticket_prefix", prefix.upper() if prefix else None), ("protected", protected)):
         if value is not None:
             new = set_config(new, key, value)
