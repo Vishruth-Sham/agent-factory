@@ -85,6 +85,9 @@ def live_model(transcript: str) -> str:
         return ""
 
 
+LIVE = ("working", "waiting for you", "idle")  # states a running session's hooks write
+
+
 def sessions() -> list[dict]:
     """Latest registry row per session id, merged with its live state."""
     states = {s.get("session_id"): s for s in c.all_states()}
@@ -112,7 +115,29 @@ def sessions() -> list[dict]:
         if state == "working" and last is not None and last >= STALE_MIN:
             state = f"stale ({last}m quiet)"
         out.append({**row, **st, "state": state, "since_min": since})
-    return out
+    return out + unregistered(out)
+
+
+def unregistered(rows: list[dict]) -> list[dict]:
+    """Agents whose window is open but whose session is not: `rows` gets the trust question where an
+    old row exists, and a new row is returned for each agent that has none yet."""
+    # Decision: read these from tmux. A session registers from its first hook, which Claude Code runs
+    # only after the folder is trusted, so in a new repo the first agent sat on that question while
+    # the dashboard said "(no live sessions)".
+    by_name = {r["name"]: r for r in rows if r.get("name")}
+    new = []
+    for p in c.team_panes():
+        row = by_name.get(p["name"])
+        if row and row["state"] in LIVE:
+            continue
+        asks = c.pane_asks_trust(p["id"])
+        shown = {"state": "waiting for you" if asks else "starting", "since_min": None,
+                 "last_action": c.TRUST_ASK if asks else ""}
+        if row and asks:
+            row.update(shown)
+        elif not row:
+            new.append({"name": p["name"], "role": p["role"], "session_id": f"pane:{p['name']}", **shown})
+    return new
 
 
 RED, PLAIN = "\033[1;31m", "\033[0m"

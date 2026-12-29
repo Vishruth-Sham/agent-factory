@@ -246,6 +246,26 @@ struct Golden {
     #expect(env["AGENTOPS_MAIN"] == nil && env["AGENTOPS_TMUX_SESSION"] == "t" && env["AF_HUMAN_TOKEN"] == nil)
 }
 
+/// The screens the Python tests read (tests/fixtures), so both sides see the same question.
+@Test func trustQuestion() throws {
+    let prompts = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../tests/fixtures/claude-prompts")
+    func screen(_ n: String) throws -> String { try String(contentsOf: prompts.appendingPathComponent(n), encoding: .utf8) }
+    #expect(screenAsksTrust(try screen("trust-folder.txt")))
+    #expect(screenAsksTrust(try screen("trust-worktree.txt")))
+    #expect(!screenAsksTrust(try screen("prompt-bash.txt")))
+
+    var pane = TmuxPane(paneId: "%1", windowId: "@1", windowName: "lead-new", name: "lead-new", ticket: "", status: "", dead: false)
+    let starting = Team(Golden.snap, clock: Golden.clock, panes: ["lead-new": pane])
+    #expect(starting.byName["lead-new"]?.status == .starting)
+    #expect(!starting.isRunning("lead-new"))
+    pane.asksTrust = true
+    let asking = Team(Golden.snap, clock: Golden.clock, panes: ["lead-new": pane])
+    #expect(asking.byName["lead-new"]?.status == .waitingOnYou)
+    #expect(asking.byName["lead-new"]?.lastAction == Team.trustAsk)
+    #expect(asking.needsYou.contains { $0.name == "lead-new" && $0.asksTrust })
+    #expect(!asking.isRunning("lead-new") && asking.isRunning("lead-web"))
+}
+
 @Test func viewSessionIsNeverReadOnly() {
     let t = TmuxBridge(tmux: "/usr/bin/tmux", session: "agents-x", env: [:])
     let cmd = t.viewCommand(viewName: "afapp-1", windowId: "@3")

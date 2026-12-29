@@ -69,6 +69,8 @@ def why_not_type(pane: str) -> str:
     shown = proc.stdout
     if screen.parse_prompt(shown):
         return "it shows an approval prompt"
+    if screen.asks_trust(shown):
+        return "Claude Code is asking the human whether to trust the folder"
     if screen.draft(shown):
         return "its input line holds a half-typed draft"
     return ""

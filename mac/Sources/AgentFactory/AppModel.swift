@@ -160,8 +160,9 @@ final class AppModel {
     }
 
     /// `af init <repo>`: settings files, empty record folders and .gitignore lines; no code.
-    func setUpRepo(_ main: URL) async -> ProcessResult {
-        let r = await af(["init", main.path], cwd: main)
+    /// `makeGit` first makes the folder a git repository.
+    func setUpRepo(_ main: URL, makeGit: Bool = false) async -> ProcessResult {
+        let r = await af(["init", main.path] + (makeGit ? ["--git"] : []), cwd: main)
         if r.ok { _ = addRepo(main) }
         return r
     }

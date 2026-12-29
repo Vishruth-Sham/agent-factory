@@ -193,6 +193,18 @@ struct TerminalPaneView: View {
                 .padding(.horizontal, Space.m).frame(height: 28)
                 .background(Theme.accentSoft)
             }
+            if let s = session, s.asksTrust {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder.badge.questionmark").font(.system(size: 10))
+                    Text("Claude asks if you trust this folder. Press ↓, then Return, to say yes. Return alone closes the agent.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if slot.mode != .type { Button("Answer") { slot.setMode(.type) }.buttonStyle(.primary) }
+                }
+                .font(Theme.caption).foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, Space.m).padding(.vertical, 6)
+                .background(Theme.accentSoft)
+            }
             content
         }
         .sheet(isPresented: $showHistory) {
